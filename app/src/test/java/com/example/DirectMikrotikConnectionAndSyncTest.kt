@@ -957,6 +957,98 @@ class DirectMikrotikConnectionAndSyncTest {
             runCatching { restServer.close() }
         }
     }
+
+    @Test
+    fun directModeRestRedirectPreservesAuthAndSkipsHotspotLoginRedirect() {
+        val running = AtomicBoolean(true)
+        val redirectServer = ServerSocket(0, 50, InetAddress.getByName("127.0.0.1"))
+        val redirectPort = redirectServer.localPort
+        val targetServer = ServerSocket(0, 50, InetAddress.getByName("127.0.0.1"))
+        val targetPort = targetServer.localPort
+        val authSeenAfterRedirect = AtomicBoolean(false)
+
+        Thread {
+            while (running.get()) {
+                try {
+                    val s = redirectServer.accept()
+                    Thread {
+                        s.use { sock ->
+                            sock.soTimeout = 1500
+                            val inp = sock.getInputStream()
+                            val firstByte = inp.read()
+                            if (firstByte == -1 || (firstByte != 'G'.code && firstByte != 'P'.code && firstByte != 'H'.code)) {
+                                return@use
+                            }
+                            val reader = inp.bufferedReader()
+                            reader.readLine()
+                            while (true) {
+                                val line = reader.readLine() ?: break
+                                if (line.isEmpty()) break
+                            }
+                            val resp = "HTTP/1.1 302 Found\r\nLocation: http://127.0.0.1:$targetPort/rest/system/resource\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+                            sock.getOutputStream().write(resp.toByteArray())
+                            sock.getOutputStream().flush()
+                        }
+                    }.start()
+                } catch (_: Exception) {
+                    break
+                }
+            }
+        }.apply { isDaemon = true; start() }
+
+        Thread {
+            while (running.get()) {
+                try {
+                    val s = targetServer.accept()
+                    Thread {
+                        s.use { sock ->
+                            sock.soTimeout = 1500
+                            val reader = sock.getInputStream().bufferedReader()
+                            reader.readLine()
+                            while (true) {
+                                val line = reader.readLine() ?: break
+                                if (line.startsWith("Authorization: Basic ", ignoreCase = true)) {
+                                    authSeenAfterRedirect.set(true)
+                                }
+                                if (line.isEmpty()) break
+                            }
+                            val errBody = """{"error":401,"message":"Unauthorized"}"""
+                            val resp = "HTTP/1.1 401 Unauthorized\r\nWWW-Authenticate: Basic realm=\"RouterOS\"\r\nContent-Type: application/json\r\nContent-Length: ${errBody.toByteArray().size}\r\nConnection: close\r\n\r\n$errBody"
+                            sock.getOutputStream().write(resp.toByteArray())
+                            sock.getOutputStream().flush()
+                        }
+                    }.start()
+                } catch (_: Exception) {
+                    break
+                }
+            }
+        }.apply { isDaemon = true; start() }
+
+        try {
+            val repo = MikrotikRepository(appDao = null)
+            runBlocking {
+                val outcome = repo.verifyAndConnectSmart(
+                    RouterConnectionConfig(
+                        name = "راوتر محوّل",
+                        ipAddress = "127.0.0.1",
+                        port = redirectPort,
+                        username = "admin",
+                        password = "secret",
+                        useHttps = false,
+                        autoDetectProtocol = true,
+                        directApiOnly = true,
+                        preferWebPortal = false
+                    )
+                )
+                assertTrue("Expected auth header to be preserved across same-host REST redirect", authSeenAfterRedirect.get())
+                assertTrue("Expected Failure on 401 from redirected endpoint, got $outcome", outcome is MikrotikRepository.VerifyConnectOutcome.Failure)
+            }
+        } finally {
+            running.set(false)
+            runCatching { redirectServer.close() }
+            runCatching { targetServer.close() }
+        }
+    }
 }
 
 

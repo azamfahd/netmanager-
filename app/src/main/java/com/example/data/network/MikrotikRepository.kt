@@ -1970,61 +1970,96 @@ class MikrotikRepository(
         val isLocalTarget = RouterConnectionParser.isPrivateOrLocalIpv4(cleanConfig.ipAddress)
         val connectTimeoutMs = if (isLocalTarget) 2500 else 4000
         val restClient = clientForHost(cleanConfig.ipAddress, isProbe = true)
+            .newBuilder()
+            .followRedirects(false)
+            .followSslRedirects(false)
+            .build()
 
         suspend fun tryRestJsonDirect(candidates: List<Pair<Int, Boolean>>): VerifyConnectOutcome? {
             val credential = Credentials.basic(cleanConfig.username, cleanConfig.password)
             for ((rPort, rHttps) in candidates.distinct()) {
-                val scheme = if (rHttps) "https" else "http"
-                val baseUrl = "$scheme://${cleanConfig.ipAddress}:$rPort"
-                try {
-                    val req = Request.Builder()
-                        .url("$baseUrl/rest/system/resource")
-                        .header("Authorization", credential)
-                        .build()
-                    restClient.newCall(req).execute().use { resp ->
-                        if (resp.isSuccessful) {
-                            val body = resp.body?.string().orEmpty()
-                            if (body.trimStart().startsWith("{")) {
-                                parseResource(body)
-                                routerOsApiClient.disconnect()
-                                isApiSocketMode = false
-                                val restConfig = cleanConfig.copy(
-                                    port = rPort,
-                                    useHttps = rHttps,
-                                    directApiOnly = true
-                                )
-                                activeConfig = restConfig
-                                var restSyncErr: Exception? = null
-                                syncMutex.withLock {
-                                    if (connectionSessionId == sessionId && activeConfig != null) {
-                                        try {
-                                            fetchLiveRouterData(baseUrl, credential)
-                                        } catch (e: Exception) {
-                                            _lastSyncError.value = e.message
-                                            restSyncErr = e
-                                        }
+                var currentUrl = "${if (rHttps) "https" else "http"}://${cleanConfig.ipAddress}:$rPort/rest/system/resource"
+                var currentPort = rPort
+                var currentHttps = rHttps
+                var hops = 0
+                while (hops < 3) {
+                    hops++
+                    try {
+                        val req = Request.Builder()
+                            .url(currentUrl)
+                            .header("Authorization", credential)
+                            .build()
+                        var nextRedirectUrl: String? = null
+                        var matchedOutcome: VerifyConnectOutcome? = null
+                        restClient.newCall(req).execute().use { resp ->
+                            if (resp.code in listOf(301, 302, 303, 307, 308)) {
+                                val location = resp.header("Location")?.trim().orEmpty()
+                                val lowerLoc = location.lowercase()
+                                if (location.isNotBlank() &&
+                                    !lowerLoc.contains("hotspot") &&
+                                    !lowerLoc.contains("/login")
+                                ) {
+                                    val resolved = resp.request.url.resolve(location)
+                                    if (resolved != null && resolved.host.equals(cleanConfig.ipAddress, ignoreCase = true)) {
+                                        currentHttps = resolved.isHttps
+                                        currentPort = resolved.port
+                                        nextRedirectUrl = resolved.toString()
                                     }
                                 }
-                                return if (restSyncErr != null) {
-                                    VerifyConnectOutcome.Failure(
-                                        message = restSyncErr?.message ?: "اتصل التطبيق بـ RouterOS REST ($rPort) لكن تعذر جلب البيانات.",
+                            } else if (resp.isSuccessful) {
+                                val body = resp.body?.string().orEmpty()
+                                if (body.trimStart().startsWith("{")) {
+                                    parseResource(body)
+                                    routerOsApiClient.disconnect()
+                                    isApiSocketMode = false
+                                    val scheme = if (currentHttps) "https" else "http"
+                                    val effectiveBaseUrl = "$scheme://${cleanConfig.ipAddress}:$currentPort"
+                                    val restConfig = cleanConfig.copy(
+                                        port = currentPort,
+                                        useHttps = currentHttps,
+                                        directApiOnly = true
+                                    )
+                                    activeConfig = restConfig
+                                    var restSyncErr: Exception? = null
+                                    syncMutex.withLock {
+                                        if (connectionSessionId == sessionId && activeConfig != null) {
+                                            try {
+                                                fetchLiveRouterData(effectiveBaseUrl, credential)
+                                            } catch (e: Exception) {
+                                                _lastSyncError.value = e.message
+                                                restSyncErr = e
+                                            }
+                                        }
+                                    }
+                                    matchedOutcome = if (restSyncErr != null) {
+                                        VerifyConnectOutcome.Failure(
+                                            message = restSyncErr?.message ?: "اتصل التطبيق بـ RouterOS REST ($currentPort) لكن تعذر جلب البيانات.",
+                                            fallbackPortalUrl = null
+                                        )
+                                    } else {
+                                        VerifyConnectOutcome.MikroTikSuccess(restConfig)
+                                    }
+                                }
+                            } else if (resp.code == 401 || resp.code == 403) {
+                                val errBody = runCatching { resp.peekBody(2048L).string().trimStart() }.getOrDefault("")
+                                if (errBody.startsWith("{") || resp.header("WWW-Authenticate").orEmpty().contains("Basic", ignoreCase = true)) {
+                                    matchedOutcome = VerifyConnectOutcome.Failure(
+                                        message = "خطأ في بيانات الدخول: اسم المستخدم أو كلمة المرور غير صحيحة للاتصال بـ REST API في الراوتر.",
                                         fallbackPortalUrl = null
                                     )
-                                } else {
-                                    VerifyConnectOutcome.MikroTikSuccess(restConfig)
                                 }
                             }
-                        } else if (resp.code == 401 || resp.code == 403) {
-                            val errBody = runCatching { resp.peekBody(2048L).string().trimStart() }.getOrDefault("")
-                            if (errBody.startsWith("{") || resp.header("WWW-Authenticate").orEmpty().contains("Basic", ignoreCase = true)) {
-                                return VerifyConnectOutcome.Failure(
-                                    message = "خطأ في بيانات الدخول: اسم المستخدم أو كلمة المرور غير صحيحة للاتصال بـ REST API في الراوتر.",
-                                    fallbackPortalUrl = null
-                                )
-                            }
                         }
+                        if (matchedOutcome != null) return matchedOutcome
+                        if (nextRedirectUrl != null) {
+                            currentUrl = nextRedirectUrl!!
+                            continue
+                        }
+                        break
+                    } catch (_: Exception) {
+                        break
                     }
-                } catch (_: Exception) {}
+                }
             }
             return null
         }
@@ -2043,14 +2078,13 @@ class MikrotikRepository(
         var refused = false
         var lastErrorMsg: String? = null
 
-        for ((idx, candidate) in apiCandidates.withIndex()) {
-            val candidateTimeout = if (idx == 0) connectTimeoutMs else minOf(connectTimeoutMs, 2000)
+        suspend fun attemptSocketCandidate(candidate: EndpointCandidate, timeoutMs: Int): VerifyConnectOutcome? {
             val socketResult = routerOsApiClient.connectAndLogin(
                 host = cleanConfig.ipAddress,
                 port = candidate.port,
                 username = cleanConfig.username,
                 password = cleanConfig.password,
-                timeoutMs = candidateTimeout,
+                timeoutMs = timeoutMs,
                 useTls = candidate.useHttps || candidate.port == 8729
             )
 
@@ -2097,32 +2131,32 @@ class MikrotikRepository(
                     errMsg.contains("invalid user", ignoreCase = true))
             ) {
                 authErrorMsg = errMsg
-                break
-            }
-            if (throwable is java.net.UnknownHostException) {
+            } else if (throwable is java.net.UnknownHostException) {
                 dnsFailed = true
-                break
-            }
-            if (throwable is java.net.NoRouteToHostException) {
+            } else if (throwable is java.net.NoRouteToHostException) {
                 noRouteMsg = "تعذر الوصول لشبكة الراوتر (${cleanConfig.ipAddress}:${candidate.port}) — تأكد أن الهاتف على نفس شبكة الراوتر أو وجود مسار (Route) صحيح."
-                break
-            }
-            if (throwable is javax.net.ssl.SSLException || errMsg.contains("SSL", ignoreCase = true)) {
+            } else if (throwable is javax.net.ssl.SSLException || errMsg.contains("SSL", ignoreCase = true)) {
                 sslErrorMsg = errMsg
-            }
-            if (throwable is java.net.ConnectException || errMsg.contains("رفض الراوتر")) {
+            } else if (throwable is java.net.ConnectException || errMsg.contains("رفض الراوتر")) {
                 refused = true
             }
             if (isTimeout) {
                 timedOut = true
-                if (idx == 0 && !cleanConfig.autoDetectProtocol && !cleanConfig.useHttps && candidate.port != 8729) {
-                    break
-                }
+            }
+            return null
+        }
+
+        for ((idx, candidate) in apiCandidates.withIndex()) {
+            val candidateTimeout = if (idx == 0) connectTimeoutMs else minOf(connectTimeoutMs, 2000)
+            attemptSocketCandidate(candidate, candidateTimeout)?.let { return it }
+            if (authErrorMsg != null || dnsFailed || noRouteMsg != null) break
+            if (timedOut && idx == 0 && !cleanConfig.autoDetectProtocol && !cleanConfig.useHttps && candidate.port != 8729) {
+                break
             }
         }
 
         if (authErrorMsg != null) {
-            return VerifyConnectOutcome.Failure(message = authErrorMsg, fallbackPortalUrl = null)
+            return VerifyConnectOutcome.Failure(message = authErrorMsg!!, fallbackPortalUrl = null)
         }
         if (dnsFailed && !RouterConnectionParser.isIpv4(cleanConfig.ipAddress)) {
             return VerifyConnectOutcome.Failure(
@@ -2131,7 +2165,7 @@ class MikrotikRepository(
             )
         }
         if (noRouteMsg != null) {
-            return VerifyConnectOutcome.Failure(message = noRouteMsg, fallbackPortalUrl = null)
+            return VerifyConnectOutcome.Failure(message = noRouteMsg!!, fallbackPortalUrl = null)
         }
 
         // Native RouterOS v7 REST API JSON fallback inside direct mode when autoDetectProtocol=true:
@@ -2147,20 +2181,69 @@ class MikrotikRepository(
                 add(8080 to false)
             }.distinct()
             tryRestJsonDirect(restCandidates)?.let { return it }
+
+            // Gentle fallback for routers where api service was shifted to another common high port (PSD-safe weight <= 10)
+            val triedSet = apiCandidates.map { it.port }.toSet()
+            val commonCustomApiPorts = listOf(8727, 8730, 8292, 8777, 8828, 8726, 8028, 8128, 9728, 18728)
+                .filter { it !in triedSet }
+            val openCustomApiPorts = mutableListOf<Int>()
+            for ((chunkIdx, chunk) in commonCustomApiPorts.chunked(5).withIndex()) {
+                if (chunkIdx > 0) delay(90)
+                val openInChunk = coroutineScope {
+                    chunk.map { p -> async { p to NetworkUtils.testSocketConnection(cleanConfig.ipAddress, p, timeoutMs = 450) } }.awaitAll()
+                }.filter { it.second }.map { it.first }
+                openCustomApiPorts.addAll(openInChunk)
+                if (openCustomApiPorts.isNotEmpty()) break
+            }
+            for (altPort in openCustomApiPorts) {
+                attemptSocketCandidate(EndpointCandidate(CandidateProto.SOCKET_API, altPort, false), 2200)?.let { return it }
+                if (authErrorMsg != null) return VerifyConnectOutcome.Failure(message = authErrorMsg!!, fallbackPortalUrl = null)
+                if (sslErrorMsg != null || timedOut) {
+                    attemptSocketCandidate(EndpointCandidate(CandidateProto.SOCKET_API, altPort, true), 2200)?.let { return it }
+                    if (authErrorMsg != null) return VerifyConnectOutcome.Failure(message = authErrorMsg!!, fallbackPortalUrl = null)
+                }
+            }
         }
 
         val triedPorts = apiCandidates.map { it.port }.distinct().joinToString("/")
-        val httpReachable = if (refused) NetworkUtils.testSocketConnection(cleanConfig.ipAddress, 80, 600) else false
-        val winboxReachable = if (refused) NetworkUtils.testSocketConnection(cleanConfig.ipAddress, 8291, 600) else false
+        val httpReachable = if (refused || timedOut) NetworkUtils.testSocketConnection(cleanConfig.ipAddress, 80, 600) else false
+        val httpsReachable = if (refused || timedOut) NetworkUtils.testSocketConnection(cleanConfig.ipAddress, 443, 600) else false
+        val winboxReachable = if (refused || timedOut) NetworkUtils.testSocketConnection(cleanConfig.ipAddress, 8291, 600) else false
+        val webInspection = if (refused && (httpReachable || httpsReachable)) {
+            runCatching {
+                inspectWebEndpoint(
+                    host = cleanConfig.ipAddress,
+                    openPorts = buildList {
+                        if (httpsReachable) add(443)
+                        if (httpReachable) add(80)
+                    },
+                    preferredPort = if (httpsReachable) 443 else 80,
+                    preferredHttps = httpsReachable && !httpReachable
+                )
+            }.getOrDefault(WebEndpointInspection.None)
+        } else {
+            WebEndpointInspection.None
+        }
+        val webFigUrl = (webInspection as? WebEndpointInspection.MikroTikWebFig)?.url
+        val isHotspotCaptivePortal = (webInspection as? WebEndpointInspection.CloudWebPortal)?.let { cloud ->
+            val t = "${cloud.url} ${cloud.title}".lowercase()
+            t.contains("hotspot") || t.contains("/login") || t.contains("تسجيل الدخول")
+        } ?: false
+
         val detailedFailure = when {
-            refused && (winboxReachable || httpReachable) -> {
+            isHotspotCaptivePortal ->
+                "تم رصد بوابة دخول هوتسبوت على (${cleanConfig.ipAddress}) تعترض منفذ الويب، ومنفذ API ($triedPorts) مغلق أو محجوب.\n" +
+                    "• تأكد من تسجيل الدخول بالشبكة أو تفعيل خدمة api من IP -> Services، أو أدخل رقم المنفذ المخصص من «الخيارات المتقدمة»."
+            refused && (winboxReachable || httpReachable || httpsReachable) -> {
                 val openServices = buildList {
                     if (winboxReachable) add("Winbox (8291)")
                     if (httpReachable) add("Web (80)")
+                    if (httpsReachable) add("HTTPS (443)")
                 }.joinToString(" و ")
-                "الراوتر (${cleanConfig.ipAddress}) متصل فعلاً ومنافذ $openServices مفتوحة، لكنه رفض الاتصال على منفذ API ($triedPorts).\n" +
-                    "• إذا تم تغيير منفذ API، افتح «الخيارات المتقدمة» وأدخل رقم المنفذ الصحيح.\n" +
-                    "• أو فعّل خدمة api ($primaryPort) من Winbox عبر: IP -> Services."
+                val webFigHint = if (webFigUrl != null) " (أو افتح لوحة WebFig بالأسفل)" else ""
+                "الراوتر (${cleanConfig.ipAddress}) متصل ومنافذ $openServices مفتوحة، لكن خدمة API ($triedPorts) معطّلة أو على منفذ مختلف.\n" +
+                    "• إذا غيّرت منفذ API، افتح «الخيارات المتقدمة» وأدخل الرقم الصحيح.\n" +
+                    "• لتشغيل المزامنة الكاملة، فعّل api (8728) من Winbox ← IP -> Services$webFigHint."
             }
             refused ->
                 "رفض الراوتر (${cleanConfig.ipAddress}) الاتصال المباشر على منفذ API ($triedPorts).\n" +
@@ -2168,12 +2251,12 @@ class MikrotikRepository(
             timedOut ->
                 "انتهى وقت الاتصال المباشر (${connectTimeoutMs}ms) عبر RouterOS API (${cleanConfig.ipAddress}:$triedPorts).\n" +
                     "تأكد أن المنفذ $primaryPort مفتوح في جدار الحماية (IP -> Firewall) وأن خدمة api مفعّلة في (IP -> Services)، أو جرّب تحديد المنفذ من «الخيارات المتقدمة»."
-            sslErrorMsg != null -> sslErrorMsg
-            !lastErrorMsg.isNullOrBlank() -> lastErrorMsg
+            sslErrorMsg != null -> sslErrorMsg!!
+            !lastErrorMsg.isNullOrBlank() -> lastErrorMsg!!
             else ->
                 "تعذر الاتصال المباشر بالراوتر (${cleanConfig.ipAddress}:$triedPorts) عبر RouterOS API."
         }
-        return VerifyConnectOutcome.Failure(message = detailedFailure, fallbackPortalUrl = null)
+        return VerifyConnectOutcome.Failure(message = detailedFailure, fallbackPortalUrl = webFigUrl)
     }
 
     private suspend fun performFastInitialHandshake() {

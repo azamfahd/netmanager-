@@ -25,6 +25,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -136,6 +137,7 @@ fun ConnectRouterScreen(
     val savedRouters by viewModel.savedRouters.collectAsStateWithLifecycle()
     val fallbackWebPortalUrl by viewModel.fallbackWebPortalUrl.collectAsStateWithLifecycle()
     val snackbarHostState = remember { SnackbarHostState() }
+    val listState = rememberLazyListState()
     val updateCheckState by viewModel.updateCheckState.collectAsStateWithLifecycle()
     val updateDownloadState by viewModel.updateDownloadState.collectAsStateWithLifecycle()
     val showUpdateBanner by viewModel.showUpdateBanner.collectAsStateWithLifecycle()
@@ -284,7 +286,7 @@ fun ConnectRouterScreen(
 
     LaunchedEffect(Unit) {
         viewModel.toastEvent.collectLatest { message ->
-            Toast.makeText(context, message, Toast.LENGTH_SHORT).show()
+            snackbarHostState.currentSnackbarData?.dismiss()
             snackbarHostState.showSnackbar(message)
         }
     }
@@ -298,7 +300,7 @@ fun ConnectRouterScreen(
         ?: localNetwork.gatewayIp?.ifBlank { null }
         ?: ""
     val autoDetectedApiPort = discoveredRouter?.port?.takeIf {
-        it in listOf(8728, 8729, 80, 443, 8080, 8443)
+        it in listOf(8728, 8729, 8727, 8730, 8292, 8777, 8828, 8726, 8028, 8128, 80, 443, 8080, 8443)
     } ?: 8728
     val autoDetectedApiHttps = autoDetectedApiPort in listOf(8729, 443, 8443)
 
@@ -327,6 +329,21 @@ fun ConnectRouterScreen(
     val hasActiveAdvancedCustomization = manualRouterName.isNotBlank() ||
         (!isCustomPlatformMode && (parsedAutoCustomPort != null || autoIpOverride.isNotBlank() || autoCustomUseHttps)) ||
         (isCustomPlatformMode && manualPort != 443)
+
+    val bannerTargetIndex = remember(showUpdateBanner, updateCheckState, latestSnapshot, latestCachedPortal) {
+        var idx = 1 // top spacer
+        if (showUpdateBanner && updateCheckState is UpdateCheckState.UpdateAvailable) idx++
+        if (latestSnapshot != null) idx++
+        if (latestCachedPortal != null && !latestCachedPortal!!.isMikroTikWebFig) idx++
+        idx++ // network hero card
+        idx
+    }
+
+    LaunchedEffect(connectionState) {
+        if (connectionState is ConnectionState.Error || connectionState is ConnectionState.Verifying) {
+            runCatching { listState.animateScrollToItem(bannerTargetIndex) }
+        }
+    }
 
     Scaffold(
         modifier = modifier.fillMaxSize(),
@@ -420,6 +437,7 @@ fun ConnectRouterScreen(
         }
     ) { innerPadding ->
         LazyColumn(
+            state = listState,
             modifier = Modifier
                 .fillMaxSize()
                 .padding(innerPadding)
@@ -671,10 +689,15 @@ fun ConnectRouterScreen(
                                     )
                                 }
                             } else {
+                                val hasDiscoveredApiPort = (discoveredRouter?.openPorts ?: emptyList()).any {
+                                    it !in listOf(80, 443, 8080, 8443)
+                                }
                                 StatusPill(
                                     text = when {
+                                        !isCustomPlatformMode && autoDetectedIp.isNotBlank() && discoveredRouter?.isReachable == true && hasDiscoveredApiPort ->
+                                            "راوتر API جاهز"
                                         !isCustomPlatformMode && autoDetectedIp.isNotBlank() && discoveredRouter?.isReachable == true ->
-                                            "راوتر جاهز"
+                                            "منفذ ويب / REST"
                                         !isCustomPlatformMode && autoDetectedIp.isNotBlank() ->
                                             "تم رصد الشبكة"
                                         !isCustomPlatformMode ->
@@ -687,7 +710,8 @@ fun ConnectRouterScreen(
                                             "إدخال مخصص"
                                     },
                                     type = when {
-                                        !isCustomPlatformMode && autoDetectedIp.isNotBlank() -> StatusType.SUCCESS
+                                        !isCustomPlatformMode && autoDetectedIp.isNotBlank() && (discoveredRouter?.isReachable != true || hasDiscoveredApiPort) -> StatusType.SUCCESS
+                                        !isCustomPlatformMode && autoDetectedIp.isNotBlank() -> StatusType.INFO
                                         !isCustomPlatformMode -> StatusType.WARNING
                                         discoveredRouter?.isReachable == true -> StatusType.SUCCESS
                                         else -> StatusType.INFO
@@ -743,7 +767,11 @@ fun ConnectRouterScreen(
                                         )
                                         Text(
                                             text = if (!isCustomPlatformMode) {
-                                                "API ($activePort)"
+                                                when (activePort) {
+                                                    80, 8080 -> "REST / Web ($activePort)"
+                                                    443, 8443 -> "HTTPS REST ($activePort)"
+                                                    else -> "API ($activePort)"
+                                                }
                                             } else if (preferWebPlatformBrowser) {
                                                 "متصفح المنصة"
                                             } else {
@@ -898,8 +926,8 @@ fun ConnectRouterScreen(
 
                             Spacer(modifier = Modifier.height(12.dp))
 
-                            // Web portal fallback is strictly limited to Custom Domain / Platform mode (NEVER Auto MikroTik mode)
-                            if (isCustomPlatformMode && !fallbackWebPortalUrl.isNullOrBlank()) {
+                            // Optional WebFig / Web portal button when confirmed open while API port is disabled
+                            if (!fallbackWebPortalUrl.isNullOrBlank()) {
                                 Button(
                                     onClick = {
                                         viewModel.openWebPortal(
@@ -917,13 +945,25 @@ fun ConnectRouterScreen(
                                 ) {
                                     Icon(Icons.Default.Language, contentDescription = null, modifier = Modifier.size(18.dp))
                                     Spacer(modifier = Modifier.width(6.dp))
-                                    Text("فتح المنصة عبر المتصفح المدمج", fontWeight = FontWeight.Bold)
+                                    Text(
+                                        text = if (isCustomPlatformMode) {
+                                            "فتح المنصة عبر المتصفح المدمج"
+                                        } else {
+                                            "فتح واجهة الراوتر (WebFig) كخيار بديل"
+                                        },
+                                        fontWeight = FontWeight.Bold
+                                    )
                                 }
                                 Spacer(modifier = Modifier.height(8.dp))
                             }
 
                             OutlinedButton(
-                                onClick = { showAdvancedSettings = true },
+                                onClick = {
+                                    showAdvancedSettings = true
+                                    scope.launch {
+                                        runCatching { listState.animateScrollToItem(bannerTargetIndex + 1) }
+                                    }
+                                },
                                 shape = RoundedCornerShape(10.dp),
                                 modifier = Modifier
                                     .fillMaxWidth()

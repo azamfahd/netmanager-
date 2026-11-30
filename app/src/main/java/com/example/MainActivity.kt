@@ -49,6 +49,7 @@ class MainActivity : ComponentActivity() {
 @Composable
 fun AppNavigation(viewModel: MainViewModel) {
     val connectionState by viewModel.connectionState.collectAsStateWithLifecycle()
+    val platformBridgeUiState by viewModel.platformBridgeUiState.collectAsStateWithLifecycle()
 
     when (val state = connectionState) {
         is ConnectionState.Connected -> {
@@ -57,12 +58,36 @@ fun AppNavigation(viewModel: MainViewModel) {
         is ConnectionState.WebPortal -> {
             WebPortalScreen(
                 portalState = state,
+                bridgeUiState = platformBridgeUiState,
                 onDisconnect = { viewModel.disconnect() },
                 onRetryApiConnection = if (state.isMikroTikWebFig) {
                     { viewModel.retryApiConnectionFromWebPortal(state) }
                 } else {
                     null
                 },
+                onBridgeToSystem = { activeUrl, cookies, rawInspectionJson ->
+                    viewModel.bridgeWebPortalToNativeSystem(
+                        portal = state,
+                        currentPageUrl = activeUrl,
+                        cookieHeader = cookies,
+                        rawInspectionJson = rawInspectionJson
+                    )
+                },
+                onSubmitBridgeDetails = { activeUrl, cookies, rawInspectionJson, host, port, user, pass, useHttps ->
+                    viewModel.bridgeWebPortalToNativeSystem(
+                        portal = state,
+                        currentPageUrl = activeUrl,
+                        cookieHeader = cookies,
+                        rawInspectionJson = rawInspectionJson,
+                        overrideHost = host,
+                        overridePort = port,
+                        overrideUsername = user,
+                        overridePassword = pass,
+                        overrideUseHttps = useHttps,
+                        saveOverride = true
+                    )
+                },
+                onDismissBridgePrompt = { viewModel.dismissPlatformBridgePrompt() },
                 onArchiveSaved = { meta -> viewModel.notifyPortalSnapshotSaved(meta) },
                 onActivityRecorded = { actionType, target, desc ->
                     viewModel.recordSystemEvent(actionType, "لوحة الويب", target, desc, "SUCCESS")

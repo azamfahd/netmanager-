@@ -143,7 +143,15 @@ fun MainScreen(
                                 fontWeight = FontWeight.Bold,
                                 maxLines = 1
                             )
-                            if (routerIp.isNotBlank()) {
+                            val bridgeOrigin = connectedState?.platformBridgeOrigin
+                            if (bridgeOrigin != null) {
+                                Text(
+                                    text = "وسيط: ${bridgeOrigin.serverName}",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = MaterialTheme.colorScheme.primary,
+                                    maxLines = 1
+                                )
+                            } else if (routerIp.isNotBlank()) {
                                 Text(
                                     text = routerIp,
                                     style = MaterialTheme.typography.labelSmall,
@@ -154,6 +162,30 @@ fun MainScreen(
                     }
                 },
                 actions = {
+                    if (connectedState?.platformBridgeOrigin != null) {
+                        FilledTonalButton(
+                            onClick = { viewModel.returnToOriginPlatform() },
+                            contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
+                            shape = RoundedCornerShape(10.dp),
+                            modifier = Modifier
+                                .height(36.dp)
+                                .padding(end = 4.dp)
+                                .testTag("btn_return_to_platform")
+                        ) {
+                            Icon(
+                                imageVector = Icons.Default.Public,
+                                contentDescription = "العودة للمنصة",
+                                modifier = Modifier.size(15.dp)
+                            )
+                            Spacer(modifier = Modifier.width(4.dp))
+                            Text(
+                                text = "للمنصة",
+                                fontSize = 11.sp,
+                                fontWeight = FontWeight.Bold
+                            )
+                        }
+                    }
+
                     IconButton(
                         onClick = {
                             viewModel.refreshData(forceLiveRefresh = true, forceHistorySync = true, notifyOnError = true)
@@ -177,11 +209,12 @@ fun MainScreen(
                             }
                         }
                     }
-                    
+
                     StatusPill(
                         text = when {
                             connectedState?.isSyncing == true -> "جاري المزامنة..."
                             connectedState?.isOffline == true -> "أوفلاين"
+                            connectedState?.platformBridgeOrigin?.bridgeMethod == "SESSION_EXTRACTED" -> "جلسة منصة"
                             else -> "متصل"
                         },
                         type = when {

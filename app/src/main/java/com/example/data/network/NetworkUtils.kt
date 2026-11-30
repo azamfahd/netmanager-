@@ -237,6 +237,8 @@ object NetworkUtils {
             // Probe only MikroTik API & Web/REST ports gently in staggered pairs to avoid triggering router PSD port-scan rules
             val primaryPair = listOf(8728, 80)
             val secondaryPair = listOf(8729, 443)
+            val shiftedApiBatch1 = listOf(8727, 8730, 8292, 8777)
+            val shiftedApiBatch2 = listOf(8828, 8726, 8028, 8128)
             val tertiaryPair = listOf(8080, 8443)
 
             var resolvedIp = gateway
@@ -248,30 +250,53 @@ object NetworkUtils {
 
             for (targetIp in ipCandidates) {
                 val pair1 = coroutineScope {
-                    primaryPair.map { port -> async { port to testSocketConnection(targetIp, port, timeoutMs = 750) } }.awaitAll()
+                    primaryPair.map { port -> async { port to testSocketConnection(targetIp, port, timeoutMs = 700) } }.awaitAll()
                 }
                 kotlinx.coroutines.delay(120)
                 val pair2 = coroutineScope {
-                    secondaryPair.map { port -> async { port to testSocketConnection(targetIp, port, timeoutMs = 750) } }.awaitAll()
+                    secondaryPair.map { port -> async { port to testSocketConnection(targetIp, port, timeoutMs = 700) } }.awaitAll()
                 }
                 val baseReachable = (pair1 + pair2).filter { it.second }.map { it.first }
-                val pair3 = if (baseReachable.isEmpty()) {
+                val hasStandardApi = 8728 in baseReachable || 8729 in baseReachable
+
+                val shiftedReachable = if (!hasStandardApi) {
                     kotlinx.coroutines.delay(120)
-                    coroutineScope {
-                        tertiaryPair.map { port -> async { port to testSocketConnection(targetIp, port, timeoutMs = 700) } }.awaitAll()
+                    val s1 = coroutineScope {
+                        shiftedApiBatch1.map { port -> async { port to testSocketConnection(targetIp, port, timeoutMs = 550) } }.awaitAll()
+                    }
+                    val s1Open = s1.filter { it.second }.map { it.first }
+                    if (s1Open.isEmpty()) {
+                        kotlinx.coroutines.delay(120)
+                        val s2 = coroutineScope {
+                            shiftedApiBatch2.map { port -> async { port to testSocketConnection(targetIp, port, timeoutMs = 550) } }.awaitAll()
+                        }
+                        s2.filter { it.second }.map { it.first }
+                    } else {
+                        s1Open
                     }
                 } else {
                     emptyList()
                 }
-                val reachablePorts = baseReachable + pair3.filter { it.second }.map { it.first }
+
+                val pair3 = if (baseReachable.isEmpty() && shiftedReachable.isEmpty()) {
+                    kotlinx.coroutines.delay(120)
+                    coroutineScope {
+                        tertiaryPair.map { port -> async { port to testSocketConnection(targetIp, port, timeoutMs = 650) } }.awaitAll()
+                    }
+                } else {
+                    emptyList()
+                }
+                val reachablePorts = (baseReachable + shiftedReachable + pair3.filter { it.second }.map { it.first }).distinct()
                 if (reachablePorts.isNotEmpty()) {
                     resolvedIp = targetIp
                     foundReachable = true
                     openPortsList = reachablePorts
+                    val firstShiftedApi = shiftedReachable.firstOrNull()
 
                     activePort = when {
                         reachablePorts.contains(8728) -> 8728
                         reachablePorts.contains(8729) -> 8729
+                        firstShiftedApi != null -> firstShiftedApi
                         reachablePorts.contains(443) -> 443
                         reachablePorts.contains(80) -> 80
                         reachablePorts.contains(8443) -> 8443
@@ -279,13 +304,14 @@ object NetworkUtils {
                         else -> reachablePorts.first()
                     }
                     isHttps = (activePort == 443 || activePort == 8729 || activePort == 8443)
-                    serviceType = when (activePort) {
-                        8728 -> "منفذ MikroTik API الرسمي (8728)"
-                        8729 -> "منفذ MikroTik API-SSL المشفر (8729)"
-                        80 -> "منفذ WebFig / REST (80)"
-                        443 -> "منفذ WebFig HTTPS (443)"
-                        8080 -> "منفذ HTTP / REST البديل (8080)"
-                        8443 -> "منفذ HTTPS / REST البديل (8443)"
+                    serviceType = when {
+                        activePort == 8728 -> "منفذ MikroTik API الرسمي (8728)"
+                        activePort == 8729 -> "منفذ MikroTik API-SSL المشفر (8729)"
+                        firstShiftedApi != null && activePort == firstShiftedApi -> "منفذ MikroTik API بديل ($activePort)"
+                        activePort == 80 -> "منفذ WebFig / REST (80)"
+                        activePort == 443 -> "منفذ WebFig HTTPS (443)"
+                        activePort == 8080 -> "منفذ HTTP / REST البديل (8080)"
+                        activePort == 8443 -> "منفذ HTTPS / REST البديل (8443)"
                         else -> "منفذ مخصص ($activePort)"
                     }
                     break

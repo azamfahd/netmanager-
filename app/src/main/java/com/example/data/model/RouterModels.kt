@@ -49,6 +49,32 @@ data class RouterConnectionConfig(
     val preferWebPortal: Boolean = false
 )
 
+data class PlatformBridgeOrigin(
+    val serverName: String,
+    val baseUrl: String,
+    val lastVisitedUrl: String,
+    val username: String = "",
+    val password: String = "",
+    val isAplusWifi: Boolean = false,
+    val isMikroTikWebFig: Boolean = false,
+    val bridgeMethod: String = "SESSION_EXTRACTED",
+    val cachedArchivePath: String? = null,
+    val lastSavedTime: Long = 0L
+)
+
+sealed class PlatformBridgeUiState {
+    data object Idle : PlatformBridgeUiState()
+    data class Bridging(val step: String) : PlatformBridgeUiState()
+    data class NeedsRouterDetails(
+        val reason: String,
+        val prefillHost: String = "",
+        val prefillPort: Int = 8728,
+        val prefillUsername: String = "admin",
+        val prefillPassword: String = "",
+        val prefillUseHttps: Boolean = false
+    ) : PlatformBridgeUiState()
+}
+
 sealed class ConnectionState {
     data object Disconnected : ConnectionState()
     data class Verifying(val step: String, val progress: Float) : ConnectionState()
@@ -60,7 +86,8 @@ sealed class ConnectionState {
         val isFromCache: Boolean = false,
         val isOffline: Boolean = false,
         val lastSyncTime: Long = System.currentTimeMillis(),
-        val offlineReason: String = ""
+        val offlineReason: String = "",
+        val platformBridgeOrigin: PlatformBridgeOrigin? = null
     ) : ConnectionState()
     data class WebPortal(
         val serverName: String,

@@ -26,6 +26,8 @@ import com.example.data.model.HotspotProfile
 import com.example.data.model.CardBatchGroup
 import com.example.data.model.IpBinding
 import com.example.data.model.LocalNetworkInfo
+import com.example.data.model.PlatformBridgeOrigin
+import com.example.data.model.PlatformBridgeUiState
 import com.example.data.model.RouterConnectionConfig
 import com.example.data.model.RouterResource
 import com.example.BuildConfig
@@ -39,8 +41,10 @@ import com.example.data.util.AppUpdateManager
 import com.example.data.util.FinanceAnalyticsEngine
 import com.example.data.util.StockActivationResult
 import com.example.data.util.VoucherSerialEngine
+import com.example.data.network.BridgeAttemptOutcome
 import com.example.data.network.MikrotikRepository
 import com.example.data.network.NetworkUtils
+import com.example.data.network.PlatformBridgeEngine
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.channels.BufferOverflow
 import kotlinx.coroutines.delay
@@ -1649,6 +1653,13 @@ class MainViewModel(
     private val _fallbackWebPortalUrl = MutableStateFlow<String?>(null)
     val fallbackWebPortalUrl: StateFlow<String?> = _fallbackWebPortalUrl.asStateFlow()
 
+    private val _platformBridgeUiState = MutableStateFlow<PlatformBridgeUiState>(PlatformBridgeUiState.Idle)
+    val platformBridgeUiState: StateFlow<PlatformBridgeUiState> = _platformBridgeUiState.asStateFlow()
+
+    fun dismissPlatformBridgePrompt() {
+        _platformBridgeUiState.value = PlatformBridgeUiState.Idle
+    }
+
     fun refreshDiscovery(context: Context, showToast: Boolean = true) {
         viewModelScope.launch {
             _isDiscovering.value = true
@@ -1701,6 +1712,7 @@ class MainViewModel(
         isMikroTikWebFig: Boolean = false
     ) {
         _fallbackWebPortalUrl.value = null
+        _platformBridgeUiState.value = PlatformBridgeUiState.Idle
         val cachedMeta = appContext?.let { ctx ->
             com.example.data.local.WebPortalCacheManager.loadMeta(ctx, url)
         }
@@ -1870,6 +1882,222 @@ class MainViewModel(
             directApiOnly = true
         )
         connectToRouter(config, saveToFavorites = true, context = ctx)
+    }
+
+    fun bridgeWebPortalToNativeSystem(
+        portal: ConnectionState.WebPortal,
+        currentPageUrl: String,
+        cookieHeader: String,
+        rawInspectionJson: String?,
+        overrideHost: String? = null,
+        overridePort: Int? = null,
+        overrideUsername: String? = null,
+        overridePassword: String? = null,
+        overrideUseHttps: Boolean? = null,
+        saveOverride: Boolean = true
+    ) {
+        val ctx = appContext
+        val effectiveUrl = currentPageUrl.takeIf { it.startsWith("http", ignoreCase = true) } ?: portal.url
+        val portalHost = com.example.data.local.WebPortalCacheManager.extractHostKey(portal.url)
+
+        viewModelScope.launch {
+            _platformBridgeUiState.value = PlatformBridgeUiState.Bridging("جاري تحليل جلسة المنصة وفحص ارتباط المايكروتك...")
+            val extracted = withContext(Dispatchers.Default) {
+                PlatformBridgeEngine.parseInspectionJson(rawInspectionJson, effectiveUrl)
+            }
+            val savedBridge = ctx?.let { com.example.data.local.WebPortalCacheManager.loadBridgeConfig(it, portal.url) }
+
+            val outcome = PlatformBridgeEngine.bridgePlatformToSystem(
+                portalUrl = effectiveUrl,
+                serverName = portal.serverName,
+                portalUsername = portal.username,
+                portalPassword = portal.password,
+                cookieHeader = cookieHeader,
+                extractedFromWebView = extracted,
+                savedConfig = savedBridge,
+                manualOverrideHost = overrideHost,
+                manualOverridePort = overridePort,
+                manualOverrideUser = overrideUsername,
+                manualOverridePass = overridePassword,
+                manualOverrideUseHttps = overrideUseHttps,
+                repository = repository,
+                onStepUpdate = { step ->
+                    _platformBridgeUiState.value = PlatformBridgeUiState.Bridging(step)
+                }
+            )
+
+            when (outcome) {
+                is BridgeAttemptOutcome.SuccessViaApi -> {
+                    val activeCfg = outcome.resolvedConfig
+                    _currentConfig.value = activeCfg
+                    if (ctx != null) {
+                        if (saveOverride || !overrideHost.isNullOrBlank() || overridePort != null) {
+                            com.example.data.local.WebPortalCacheManager.saveBridgeConfig(
+                                ctx,
+                                com.example.data.local.PlatformBridgeSavedConfig(
+                                    platformHost = portalHost,
+                                    routerHost = activeCfg.ipAddress,
+                                    apiPort = activeCfg.port,
+                                    username = activeCfg.username,
+                                    password = activeCfg.password,
+                                    useHttps = activeCfg.useHttps
+                                )
+                            )
+                        }
+                    }
+
+                    val liveBoardName = repository.resourceState.value.boardName
+                    val finalRouterName = portal.serverName.ifBlank {
+                        liveBoardName.ifBlank { activeCfg.ipAddress }
+                    }
+                    val bridgeOrigin = PlatformBridgeOrigin(
+                        serverName = portal.serverName.ifBlank { finalRouterName },
+                        baseUrl = portal.url,
+                        lastVisitedUrl = effectiveUrl,
+                        username = portal.username,
+                        password = portal.password,
+                        isAplusWifi = portal.isAplusWifi,
+                        isMikroTikWebFig = portal.isMikroTikWebFig,
+                        bridgeMethod = "API_VIA_PLATFORM",
+                        cachedArchivePath = portal.cachedArchivePath,
+                        lastSavedTime = portal.lastSavedTime
+                    )
+                    _platformBridgeUiState.value = PlatformBridgeUiState.Idle
+                    _connectionState.value = ConnectionState.Connected(
+                        routerName = finalRouterName,
+                        ipAddress = activeCfg.ipAddress,
+                        isDemo = false,
+                        isSyncing = false,
+                        isFromCache = false,
+                        isOffline = false,
+                        lastSyncTime = System.currentTimeMillis(),
+                        platformBridgeOrigin = bridgeOrigin
+                    )
+                    recordSystemEvent(
+                        actionType = "ربط وسيط API",
+                        targetType = "منصة وسيطة",
+                        targetName = finalRouterName,
+                        description = "تم جلب كامل البيانات من (${activeCfg.ipAddress}:${activeCfg.port}) عبر المنصة (${portal.serverName})",
+                        status = "SUCCESS"
+                    )
+                    _toastEvent.emit("✅ تم ربط المايكروتك عبر المنصة وجلب جميع البيانات للنظام!")
+                    if (ctx != null) {
+                        val snapshot = repository.getCurrentSnapshot(activeCfg.ipAddress, finalRouterName)
+                        com.example.data.local.RouterCacheManager.saveSnapshot(
+                            context = ctx,
+                            ipAddress = activeCfg.ipAddress,
+                            routerName = finalRouterName,
+                            resource = snapshot.resource,
+                            routerBoard = snapshot.routerBoard,
+                            cards = snapshot.cards,
+                            profiles = snapshot.profiles,
+                            activeUsers = snapshot.activeUsers,
+                            servers = snapshot.servers,
+                            nodes = snapshot.nodes,
+                            logs = snapshot.logs,
+                            ipBindings = snapshot.ipBindings
+                        )
+                        lastSnapshotSignature = com.example.data.local.RouterCacheManager.computeSnapshotSignature(snapshot)
+                        lastSnapshotSaveTimeMs = System.currentTimeMillis()
+                    }
+                    startAutoRefresh()
+                }
+
+                is BridgeAttemptOutcome.SuccessViaPlatformSession -> {
+                    val snapshot = outcome.snapshot
+                    repository.restoreFromSnapshot(snapshot)
+                    _currentConfig.value = RouterConnectionConfig(
+                        name = snapshot.routerName,
+                        ipAddress = snapshot.ipAddress,
+                        username = portal.username,
+                        password = portal.password
+                    )
+                    val bridgeOrigin = PlatformBridgeOrigin(
+                        serverName = portal.serverName.ifBlank { snapshot.routerName },
+                        baseUrl = portal.url,
+                        lastVisitedUrl = effectiveUrl,
+                        username = portal.username,
+                        password = portal.password,
+                        isAplusWifi = portal.isAplusWifi,
+                        isMikroTikWebFig = portal.isMikroTikWebFig,
+                        bridgeMethod = "SESSION_EXTRACTED",
+                        cachedArchivePath = portal.cachedArchivePath,
+                        lastSavedTime = portal.lastSavedTime
+                    )
+                    _platformBridgeUiState.value = PlatformBridgeUiState.Idle
+                    _connectionState.value = ConnectionState.Connected(
+                        routerName = snapshot.routerName,
+                        ipAddress = snapshot.ipAddress,
+                        isDemo = false,
+                        isSyncing = false,
+                        isFromCache = false,
+                        isOffline = false,
+                        lastSyncTime = System.currentTimeMillis(),
+                        platformBridgeOrigin = bridgeOrigin
+                    )
+                    if (ctx != null) {
+                        com.example.data.local.RouterCacheManager.saveSnapshot(
+                            context = ctx,
+                            ipAddress = snapshot.ipAddress,
+                            routerName = snapshot.routerName,
+                            resource = snapshot.resource,
+                            routerBoard = snapshot.routerBoard,
+                            cards = snapshot.cards,
+                            profiles = snapshot.profiles,
+                            activeUsers = snapshot.activeUsers,
+                            servers = snapshot.servers,
+                            nodes = snapshot.nodes,
+                            logs = snapshot.logs,
+                            ipBindings = snapshot.ipBindings
+                        )
+                        lastSnapshotSignature = com.example.data.local.RouterCacheManager.computeSnapshotSignature(snapshot)
+                        lastSnapshotSaveTimeMs = System.currentTimeMillis()
+                    }
+                    recordSystemEvent(
+                        actionType = "جلب عبر المنصة",
+                        targetType = "منصة وسيطة",
+                        targetName = snapshot.routerName,
+                        description = "تم جلب (${outcome.summaryText}) من جلسة المنصة إلى النظام",
+                        status = "SUCCESS"
+                    )
+                    _toastEvent.emit("✅ تم جلب بيانات المنصة للنظام: ${outcome.summaryText}")
+                }
+
+                is BridgeAttemptOutcome.NeedsRouterDetails -> {
+                    _platformBridgeUiState.value = PlatformBridgeUiState.NeedsRouterDetails(
+                        reason = outcome.reason,
+                        prefillHost = outcome.prefillHost,
+                        prefillPort = outcome.prefillPort,
+                        prefillUsername = outcome.prefillUsername,
+                        prefillPassword = outcome.prefillPassword,
+                        prefillUseHttps = outcome.prefillUseHttps
+                    )
+                }
+            }
+        }
+    }
+
+    fun returnToOriginPlatform() {
+        val current = _connectionState.value as? ConnectionState.Connected ?: return
+        val origin = current.platformBridgeOrigin ?: return
+        connectJob?.cancel()
+        connectJob = null
+        stopAutoRefresh()
+        repository.disconnect()
+        _platformBridgeUiState.value = PlatformBridgeUiState.Idle
+        _connectionState.value = ConnectionState.WebPortal(
+            serverName = origin.serverName,
+            url = origin.lastVisitedUrl.ifBlank { origin.baseUrl },
+            username = origin.username,
+            password = origin.password,
+            isAplusWifi = origin.isAplusWifi,
+            isMikroTikWebFig = origin.isMikroTikWebFig,
+            subtitle = "عودة سريعة من النظام • ${origin.serverName}",
+            targetPathUrl = origin.lastVisitedUrl.takeIf { it.startsWith("http", ignoreCase = true) },
+            isOfflinePreview = false,
+            cachedArchivePath = origin.cachedArchivePath,
+            lastSavedTime = origin.lastSavedTime
+        )
     }
 
     fun forceSaveCurrentLocalSnapshot(context: Context) {
@@ -2174,7 +2402,6 @@ class MainViewModel(
                         )
                     } else {
                         _connectionState.value = ConnectionState.Error(error)
-                        _toastEvent.emit(error)
                     }
                 }
             }
@@ -2201,6 +2428,7 @@ class MainViewModel(
         connectJob = null
         consecutiveRefreshFailures = 0
         _fallbackWebPortalUrl.value = null
+        _platformBridgeUiState.value = PlatformBridgeUiState.Idle
         stopAutoRefresh()
         repository.disconnect()
         _connectionState.value = ConnectionState.Disconnected
@@ -2213,6 +2441,14 @@ class MainViewModel(
     ) {
         val currentConn = _connectionState.value
         if (currentConn !is ConnectionState.Connected || currentConn.isSyncing) {
+            return
+        }
+        if (currentConn.platformBridgeOrigin?.bridgeMethod == "SESSION_EXTRACTED") {
+            if (notifyOnError) {
+                viewModelScope.launch {
+                    _toastEvent.emit("البيانات مستخلصة من جلسة المنصة — اضغط «العودة للمنصة» لتحديث الصفحة وإعادة الجلب.")
+                }
+            }
             return
         }
         viewModelScope.launch {
@@ -2241,6 +2477,10 @@ class MainViewModel(
         viewModelScope.launch {
             val currentConn = _connectionState.value
             if (currentConn is ConnectionState.Connected) {
+                if (currentConn.platformBridgeOrigin?.bridgeMethod == "SESSION_EXTRACTED") {
+                    _toastEvent.emit("أنت متصل عبر جلسة المنصة — استخدم زر «العودة للمنصة» لتحديث البيانات مباشرة من الويب.")
+                    return@launch
+                }
                 _connectionState.value = currentConn.copy(isSyncing = true)
                 _toastEvent.emit("جاري محاولة الاتصال بالراوتر ومزامنة البيانات...")
                 val res = repository.refreshData(forceHistorySync = true)
@@ -2316,7 +2556,9 @@ class MainViewModel(
 
                 val currentConn = _connectionState.value
                 if (currentConn is ConnectionState.Connected) {
-                    if (currentConn.isDemo) {
+                    if (currentConn.platformBridgeOrigin?.bridgeMethod == "SESSION_EXTRACTED") {
+                        withTimeoutOrNull(5000L) { immediateSyncSignal.first() }
+                    } else if (currentConn.isDemo) {
                         repository.refreshData(forceLiveRefresh = true)
                         withTimeoutOrNull(1500L) { immediateSyncSignal.first() }
                     } else {

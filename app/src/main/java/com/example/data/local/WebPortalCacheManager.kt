@@ -27,11 +27,22 @@ data class CachedPortalMeta(
         get() = !archiveFilePath.isNullOrBlank() && File(archiveFilePath).let { it.exists() && it.length() > 0L }
 }
 
+data class PlatformBridgeSavedConfig(
+    val platformHost: String,
+    val routerHost: String,
+    val apiPort: Int = 8728,
+    val username: String = "",
+    val password: String = "",
+    val useHttps: Boolean = false,
+    val updatedAt: Long = System.currentTimeMillis()
+)
+
 object WebPortalCacheManager {
 
     private const val DIR_NAME = "portal_cache"
     private const val META_FILE = "meta.json"
     private const val ARCHIVE_FILE = "archive_latest.mht"
+    private const val BRIDGE_FILE = "bridge_config.json"
     private const val MAX_RECENT_ACTIONS = 30
 
     fun extractHostKey(hostOrUrl: String): String {
@@ -159,6 +170,54 @@ object WebPortalCacheManager {
                 dir.deleteRecursively()
             }
         } catch (_: Exception) {}
+    }
+
+    @Synchronized
+    fun saveBridgeConfig(context: Context, config: PlatformBridgeSavedConfig) {
+        if (config.platformHost.isBlank() || config.routerHost.isBlank()) return
+        try {
+            val dir = getHostDir(context, config.platformHost)
+            val target = File(dir, BRIDGE_FILE)
+            val tmp = File(dir, "$BRIDGE_FILE.tmp")
+            val json = JSONObject().apply {
+                put("platformHost", config.platformHost)
+                put("routerHost", config.routerHost)
+                put("apiPort", config.apiPort)
+                put("username", config.username)
+                put("password", config.password)
+                put("useHttps", config.useHttps)
+                put("updatedAt", config.updatedAt)
+            }
+            tmp.writeText(json.toString())
+            if (tmp.exists()) {
+                if (target.exists()) target.delete()
+                tmp.renameTo(target)
+            }
+        } catch (_: Exception) {}
+    }
+
+    @Synchronized
+    fun loadBridgeConfig(context: Context, hostOrUrl: String): PlatformBridgeSavedConfig? {
+        if (hostOrUrl.isBlank()) return null
+        return try {
+            val dir = File(File(context.filesDir, DIR_NAME), extractHostKey(hostOrUrl))
+            val file = File(dir, BRIDGE_FILE)
+            if (!file.exists()) return null
+            val json = JSONObject(file.readText())
+            val routerHost = json.optString("routerHost").trim()
+            if (routerHost.isBlank()) return null
+            PlatformBridgeSavedConfig(
+                platformHost = json.optString("platformHost").ifBlank { extractHostKey(hostOrUrl) },
+                routerHost = routerHost,
+                apiPort = json.optInt("apiPort", 8728).takeIf { it in 1..65535 } ?: 8728,
+                username = json.optString("username"),
+                password = json.optString("password"),
+                useHttps = json.optBoolean("useHttps", false),
+                updatedAt = json.optLong("updatedAt", 0L)
+            )
+        } catch (_: Exception) {
+            null
+        }
     }
 
     @Synchronized
