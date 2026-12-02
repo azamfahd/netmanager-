@@ -1,0 +1,29 @@
+{
+  "project_info": {
+    "project_number": "178036433280",
+    "project_id": "netmanager-azamfahd",
+    "storage_bucket": "netmanager-azamfahd.firebasestorage.app"
+  },
+  "client": [
+    {
+      "client_info": {
+        "mobilesdk_app_id": "1:178036433280:android:075591c65639e34e4c2165",
+        "android_client_info": {
+          "package_name": "com.azamfahd.netmanager.app"
+        }
+      },
+      "oauth_client": [],
+      "api_key": [
+        {
+          "current_key": "AIzaSyDHYnxzLxhKH1lCtZ8c3hwWqk_kKNJbAxk"
+        }
+      ],
+      "services": {
+        "appinvite_service": {
+          "other_platform_oauth_client": []
+        }
+      }
+    }
+  ],
+  "configuration_version": "1"
+}

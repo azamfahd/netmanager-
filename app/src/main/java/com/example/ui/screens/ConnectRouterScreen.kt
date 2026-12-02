@@ -126,6 +126,7 @@ import kotlinx.coroutines.launch
 @Composable
 fun ConnectRouterScreen(
     viewModel: MainViewModel,
+    onSignOut: () -> Unit = {},
     modifier: Modifier = Modifier
 ) {
     val context = LocalContext.current
@@ -141,7 +142,15 @@ fun ConnectRouterScreen(
     val updateCheckState by viewModel.updateCheckState.collectAsStateWithLifecycle()
     val updateDownloadState by viewModel.updateDownloadState.collectAsStateWithLifecycle()
     val showUpdateBanner by viewModel.showUpdateBanner.collectAsStateWithLifecycle()
+    val cloudSyncState by viewModel.cloudSyncUiState.collectAsStateWithLifecycle()
+    val licenseUiState by viewModel.licenseUiState.collectAsStateWithLifecycle()
+    val isOwnerAdmin by viewModel.isOwnerAdmin.collectAsStateWithLifecycle()
+    val adminSubscriptions by viewModel.adminSubscriptions.collectAsStateWithLifecycle()
+    val pendingAdminCount by viewModel.pendingAdminCount.collectAsStateWithLifecycle()
     var showUpdateDialog by remember { mutableStateOf(false) }
+    var showCloudSyncDialog by remember { mutableStateOf(false) }
+    var showRequestActivationDialog by remember { mutableStateOf(false) }
+    var showAdminDashboard by remember { mutableStateOf(false) }
     val latestSnapshot by viewModel.latestCachedSnapshot.collectAsStateWithLifecycle()
     val latestCachedPortal by viewModel.latestCachedPortal.collectAsStateWithLifecycle()
 
@@ -330,8 +339,14 @@ fun ConnectRouterScreen(
         (!isCustomPlatformMode && (parsedAutoCustomPort != null || autoIpOverride.isNotBlank() || autoCustomUseHttps)) ||
         (isCustomPlatformMode && manualPort != 443)
 
-    val bannerTargetIndex = remember(showUpdateBanner, updateCheckState, latestSnapshot, latestCachedPortal) {
+    val currentLicenseState = licenseUiState
+    val showLicenseBanner = currentLicenseState is com.example.data.cloud.LicenseUiState.TrialActive ||
+        (currentLicenseState is com.example.data.cloud.LicenseUiState.SubscriptionActive &&
+            currentLicenseState.remainingMs <= 3L * com.example.data.cloud.MILLIS_PER_DAY)
+
+    val bannerTargetIndex = remember(showLicenseBanner, showUpdateBanner, updateCheckState, latestSnapshot, latestCachedPortal) {
         var idx = 1 // top spacer
+        if (showLicenseBanner) idx++
         if (showUpdateBanner && updateCheckState is UpdateCheckState.UpdateAvailable) idx++
         if (latestSnapshot != null) idx++
         if (latestCachedPortal != null && !latestCachedPortal!!.isMikroTikWebFig) idx++
@@ -387,6 +402,20 @@ fun ConnectRouterScreen(
                     }
                 },
                 actions = {
+                    if (isOwnerAdmin) {
+                        AdminDashboardTopBarButton(
+                            pendingCount = pendingAdminCount,
+                            onClick = { showAdminDashboard = true },
+                            modifier = Modifier.padding(end = 4.dp)
+                        )
+                    }
+
+                    CloudSyncTopBarChip(
+                        syncUiState = cloudSyncState,
+                        onClick = { showCloudSyncDialog = true },
+                        modifier = Modifier.padding(end = 4.dp)
+                    )
+
                     IconButton(
                         onClick = { viewModel.refreshDiscovery(context, showToast = true) },
                         enabled = !isDiscovering,
@@ -445,6 +474,15 @@ fun ConnectRouterScreen(
             verticalArrangement = Arrangement.spacedBy(14.dp)
         ) {
             item { Spacer(modifier = Modifier.height(2.dp)) }
+
+            if (showLicenseBanner) {
+                item {
+                    TrialOrExpiryBanner(
+                        licenseUiState = licenseUiState,
+                        onRequestActivationClick = { showRequestActivationDialog = true }
+                    )
+                }
+            }
 
             if (showUpdateBanner && updateCheckState is UpdateCheckState.UpdateAvailable) {
                 val updateState = updateCheckState as UpdateCheckState.UpdateAvailable
@@ -2153,5 +2191,48 @@ fun ConnectRouterScreen(
                 onPauseDownload = { viewModel.cancelDownloadUpdate() }
             )
         }
+    }
+
+    if (showCloudSyncDialog) {
+        CloudSyncStatusDialog(
+            syncUiState = cloudSyncState,
+            onSyncNow = { viewModel.syncCloudNow() },
+            onSignOut = onSignOut,
+            onSignedInSuccess = { showCloudSyncDialog = false },
+            onDismiss = { showCloudSyncDialog = false },
+            licenseUiState = licenseUiState,
+            isOwnerAdmin = isOwnerAdmin,
+            onOpenRequestActivation = { showRequestActivationDialog = true },
+            onOpenAdminDashboard = { showAdminDashboard = true }
+        )
+    }
+
+    if (showRequestActivationDialog) {
+        RequestActivationDialog(
+            licenseUiState = licenseUiState,
+            onSubmitRequest = { plan, phone, note ->
+                viewModel.submitActivationRequest(plan, phone, note)
+            },
+            onDismiss = { showRequestActivationDialog = false }
+        )
+    }
+
+    if (showAdminDashboard && isOwnerAdmin) {
+        AdminSubscriptionsDialog(
+            subscriptions = adminSubscriptions,
+            onApproveOrExtend = { targetUid, days, label, adminNote, extendIfActive ->
+                viewModel.adminApproveOrExtendSubscription(targetUid, days, label, adminNote, extendIfActive)
+            },
+            onRejectRequest = { targetUid, adminNote ->
+                viewModel.adminRejectSubscriptionRequest(targetUid, adminNote)
+            },
+            onSetSuspended = { targetUid, suspended, adminNote ->
+                viewModel.adminSetUserSuspended(targetUid, suspended, adminNote)
+            },
+            onGrantFreshTrial = { targetUid, days, adminNote ->
+                viewModel.adminGrantFreshTrial(targetUid, days, adminNote)
+            },
+            onDismiss = { showAdminDashboard = false }
+        )
     }
 }

@@ -6,6 +6,10 @@ import android.util.Log
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.viewModelScope
+import com.example.data.cloud.CloudSyncCoordinator
+import com.example.data.cloud.CloudSyncUiState
+import com.example.data.cloud.FirestoreCloudSyncRepository
+import com.example.data.cloud.LicenseManager
 import com.example.data.local.AppDatabase
 import com.example.data.local.BatchHistoryEntity
 import com.example.data.local.PosAgentEntity
@@ -97,6 +101,116 @@ class MainViewModel(
     private val database: AppDatabase,
     private val appContext: Context? = null
 ) : ViewModel() {
+
+    private val cloudSyncCoordinator: CloudSyncCoordinator? = appContext?.let { ctx ->
+        CloudSyncCoordinator(FirestoreCloudSyncRepository(ctx), database)
+    }
+
+    private val licenseManager: LicenseManager? = appContext?.let { ctx ->
+        LicenseManager(com.example.data.cloud.FirestoreLicenseRepository(ctx))
+    }
+
+    val cloudSyncUiState: StateFlow<CloudSyncUiState> =
+        cloudSyncCoordinator?.syncUiState ?: MutableStateFlow(CloudSyncUiState.SignedOut)
+
+    val licenseUiState: StateFlow<com.example.data.cloud.LicenseUiState> =
+        licenseManager?.licenseUiState ?: MutableStateFlow(com.example.data.cloud.LicenseUiState.Checking)
+
+    val isOwnerAdmin: StateFlow<Boolean> =
+        licenseManager?.isOwnerAdmin ?: MutableStateFlow(false)
+
+    val adminSubscriptions: StateFlow<List<com.example.data.cloud.CloudSubscriptionRecord>> =
+        licenseManager?.adminSubscriptions ?: MutableStateFlow(emptyList())
+
+    val pendingAdminCount: StateFlow<Int> =
+        licenseManager?.pendingAdminCount ?: MutableStateFlow(0)
+
+    val isGuestTrialMode: StateFlow<Boolean> =
+        licenseManager?.isGuestTrialMode ?: MutableStateFlow(false)
+
+    fun startGuestTrial() {
+        licenseManager?.startGuestTrial()
+    }
+
+    fun exitGuestTrialMode() {
+        licenseManager?.exitGuestTrialMode()
+    }
+
+    fun getGuestTrialSummary(): com.example.data.cloud.GuestTrialSummary? {
+        return licenseManager?.getGuestTrialSummary()
+    }
+
+    fun stagePendingActivationDraft(draft: com.example.data.cloud.PendingActivationDraft?) {
+        licenseManager?.stageActivationDraft(draft)
+    }
+
+    fun bindCloudUser(uid: String, email: String, displayName: String) {
+        licenseManager?.start(
+            uid = uid,
+            email = email,
+            displayName = displayName,
+            onActivationAutoSubmitted = { msg ->
+                viewModelScope.launch {
+                    _toastEvent.emit(msg)
+                }
+            }
+        )
+        cloudSyncCoordinator?.start(uid, email, displayName)
+    }
+
+    fun unbindCloudUser() {
+        licenseManager?.stop()
+        cloudSyncCoordinator?.stop()
+    }
+
+    fun syncCloudNow() {
+        cloudSyncCoordinator?.syncNow()
+    }
+
+    suspend fun refreshLicenseStatus(): Result<Unit> {
+        return licenseManager?.refreshNow()
+            ?: Result.failure(IllegalStateException("خدمة التراخيص غير متوفرة"))
+    }
+
+    suspend fun submitActivationRequest(
+        planOption: com.example.data.cloud.SubscriptionPlanOption,
+        contactPhone: String,
+        note: String
+    ): Result<Unit> {
+        return licenseManager?.submitActivationRequest(planOption, contactPhone, note)
+            ?: Result.failure(IllegalStateException("خدمة التراخيص غير متوفرة"))
+    }
+
+    suspend fun adminApproveOrExtendSubscription(
+        targetUid: String,
+        durationDays: Int,
+        planLabel: String,
+        adminNote: String,
+        extendExistingIfActive: Boolean
+    ): Result<Unit> {
+        return licenseManager?.adminApproveOrExtend(
+            targetUid = targetUid,
+            durationDays = durationDays,
+            planLabel = planLabel,
+            adminNote = adminNote,
+            extendExistingIfActive = extendExistingIfActive
+        ) ?: Result.failure(IllegalStateException("خدمة التراخيص غير متوفرة"))
+    }
+
+    suspend fun adminRejectSubscriptionRequest(targetUid: String, adminNote: String): Result<Unit> {
+        return licenseManager?.adminReject(targetUid, adminNote)
+            ?: Result.failure(IllegalStateException("خدمة التراخيص غير متوفرة"))
+    }
+
+    suspend fun adminSetUserSuspended(targetUid: String, suspended: Boolean, adminNote: String): Result<Unit> {
+        return licenseManager?.adminSetSuspended(targetUid, suspended, adminNote)
+            ?: Result.failure(IllegalStateException("خدمة التراخيص غير متوفرة"))
+    }
+
+    suspend fun adminGrantFreshTrial(targetUid: String, days: Int, adminNote: String): Result<Unit> {
+        return licenseManager?.adminGrantTrial(targetUid, days, adminNote)
+            ?: Result.failure(IllegalStateException("خدمة التراخيص غير متوفرة"))
+    }
 
 
 
@@ -683,14 +797,14 @@ class MainViewModel(
             val cleanCost = if (costPrice.isFinite()) costPrice.coerceAtLeast(0.0) else 0.0
             val cleanSale = if (salePrice.isFinite()) salePrice.coerceAtLeast(0.0) else 0.0
             val timestamp = System.currentTimeMillis()
-            database.appDao().insertPackagePricing(
-                com.example.data.local.PackagePricingEntity(
-                    profileName = profileName,
-                    costPrice = cleanCost,
-                    salePrice = cleanSale,
-                    updatedAt = timestamp
-                )
+            val pricingEntity = com.example.data.local.PackagePricingEntity(
+                profileName = profileName,
+                costPrice = cleanCost,
+                salePrice = cleanSale,
+                updatedAt = timestamp
             )
+            database.appDao().insertPackagePricing(pricingEntity)
+            cloudSyncCoordinator?.pushPackagePricing(pricingEntity)
             recordSystemEvent(
                 actionType = "تعديل أسعار",
                 targetType = "باقة",
@@ -2262,7 +2376,8 @@ class MainViewModel(
                             useHttps = activeCfg.useHttps,
                             lastConnectedTime = System.currentTimeMillis()
                         )
-                        database.appDao().insertSavedRouter(routerEntity)
+                        val insertedRouterId = database.appDao().insertSavedRouter(routerEntity)
+                        cloudSyncCoordinator?.pushSavedRouter(routerEntity.copy(id = insertedRouterId))
 
                         // Clear any accidental stale WebPortal cache entry for this router and persist native cache snapshot
                         if (targetContext != null) {
@@ -2316,18 +2431,18 @@ class MainViewModel(
                     } ?: cachedPortalMeta?.targetPathUrl
                     if (saveToFavorites && normalizedConfig.ipAddress.isNotBlank()) {
                         val existing = database.appDao().getSavedRouterByIp(normalizedConfig.ipAddress)
-                        database.appDao().insertSavedRouter(
-                            SavedRouterEntity(
-                                id = existing?.id ?: 0,
-                                name = savedName,
-                                ipAddress = normalizedConfig.ipAddress,
-                                port = outcome.port,
-                                username = normalizedConfig.username,
-                                password = if (normalizedConfig.password.isNotBlank()) normalizedConfig.password else (existing?.password ?: ""),
-                                useHttps = outcome.useHttps,
-                                lastConnectedTime = System.currentTimeMillis()
-                            )
+                        val webRouterEntity = SavedRouterEntity(
+                            id = existing?.id ?: 0,
+                            name = savedName,
+                            ipAddress = normalizedConfig.ipAddress,
+                            port = outcome.port,
+                            username = normalizedConfig.username,
+                            password = if (normalizedConfig.password.isNotBlank()) normalizedConfig.password else (existing?.password ?: ""),
+                            useHttps = outcome.useHttps,
+                            lastConnectedTime = System.currentTimeMillis()
                         )
+                        val insertedWebRouterId = database.appDao().insertSavedRouter(webRouterEntity)
+                        cloudSyncCoordinator?.pushSavedRouter(webRouterEntity.copy(id = insertedWebRouterId))
                     }
                     if (targetContext != null) {
                         val initialMeta = com.example.data.local.CachedPortalMeta(
@@ -2805,17 +2920,17 @@ class MainViewModel(
                     val timestamp = if (nowTs <= lastBatchTimestamp) lastBatchTimestamp + 1 else nowTs
                     lastBatchTimestamp = timestamp
                     val batchId = "batch_$timestamp"
-                    database.appDao().insertBatch(
-                        BatchHistoryEntity(
-                            batchId = batchId,
-                            name = batchName,
-                            profileName = config.profile,
-                            cardCount = cards.size,
-                            price = config.price,
-                            createdAt = timestamp,
-                            cardsJson = jsonArr.toString()
-                        )
+                    val batchEntity = BatchHistoryEntity(
+                        batchId = batchId,
+                        name = batchName,
+                        profileName = config.profile,
+                        cardCount = cards.size,
+                        price = config.price,
+                        createdAt = timestamp,
+                        cardsJson = jsonArr.toString()
                     )
+                    database.appDao().insertBatch(batchEntity)
+                    cloudSyncCoordinator?.pushBatchHistory(batchEntity)
 
                     // If assigned to a POS Agent, save assignments
                     if (config.posAgentId > 0 && config.posAgentName.isNotBlank()) {
@@ -2836,6 +2951,7 @@ class MainViewModel(
                             )
                         }
                         database.appDao().insertCardAssignments(assignments)
+                        cloudSyncCoordinator?.pushPosAssignments(assignments)
                         _toastEvent.emit("تم تخصيص وتسليم ${cards.size} كرت لنقطة (${config.posAgentName}) بنجاح!")
                     }
 
@@ -2917,7 +3033,8 @@ class MainViewModel(
     // ==========================================
     fun addPosAgent(agent: PosAgentEntity) {
         viewModelScope.launch {
-            database.appDao().insertPosAgent(agent)
+            val insertedId = database.appDao().insertPosAgent(agent)
+            cloudSyncCoordinator?.pushPosAgent(agent.copy(id = insertedId))
             recordSystemEvent("إضافة", "نقطة بيع", agent.name, "تمت إضافة نقطة البيع (${agent.name}) بخصم ${agent.discountPercent}%")
             _toastEvent.emit("تمت إضافة نقطة البيع (${agent.name}) بنجاح")
         }
@@ -2925,7 +3042,8 @@ class MainViewModel(
 
     fun updatePosAgent(agent: PosAgentEntity) {
         viewModelScope.launch {
-            database.appDao().insertPosAgent(agent)
+            val updatedId = database.appDao().insertPosAgent(agent)
+            cloudSyncCoordinator?.pushPosAgent(agent.copy(id = if (agent.id > 0L) agent.id else updatedId))
             recordSystemEvent("تعديل", "نقطة بيع", agent.name, "تم تحديث بيانات نقطة البيع (${agent.name})")
             _toastEvent.emit("تم حفظ وتحديث بيانات نقطة البيع (${agent.name})")
         }
@@ -2936,6 +3054,7 @@ class MainViewModel(
             val agentName = posAgents.value.firstOrNull { it.id == agentId }?.name ?: "#$agentId"
             database.appDao().deletePosAgent(agentId)
             database.appDao().deleteAssignmentsByAgent(agentId)
+            cloudSyncCoordinator?.deletePosAgent(agentId)
             recordSystemEvent("حذف", "نقطة بيع", agentName, "تم حذف نقطة البيع ($agentName) وسجلاتها", "WARNING")
             _toastEvent.emit("تم حذف نقطة البيع وسجلاتها")
         }
@@ -2951,7 +3070,8 @@ class MainViewModel(
                 paymentDate = timestamp,
                 paymentNote = note.ifBlank { "دفعة نقدية / سداد" }
             )
-            database.appDao().insertPosPayment(payment)
+            val insertedId = database.appDao().insertPosPayment(payment)
+            cloudSyncCoordinator?.pushPosPayment(payment.copy(id = insertedId))
             recordSystemEvent("سند قبض", "نقطة بيع", agentName, "تم تسجيل دفعة مالية بمبلغ ${amount.toInt()} ر.ي من ($agentName)", "SUCCESS", payment.paymentNote)
             _toastEvent.emit("تم تسجيل سند قبض بمبلغ ${amount.toInt()} ر.ي بنجاح")
         }
@@ -2960,6 +3080,7 @@ class MainViewModel(
     fun deletePosPayment(paymentId: Long) {
         viewModelScope.launch {
             database.appDao().deletePosPayment(paymentId)
+            cloudSyncCoordinator?.deletePosPayment(paymentId)
             recordSystemEvent("حذف", "سند قبض", "#$paymentId", "تم حذف السند المالي رقم #$paymentId", "WARNING")
             _toastEvent.emit("تم حذف السند المالي")
         }
@@ -2988,6 +3109,7 @@ class MainViewModel(
                 )
             }
             database.appDao().insertCardAssignments(assignments)
+            cloudSyncCoordinator?.pushPosAssignments(assignments)
             recordSystemEvent("تخصيص كروت", "نقطة بيع", agentName, "تم تسليم وتخصيص ${cardsToAssign.size} كرت لنقطة ($agentName)")
             _toastEvent.emit("تم تسليم وتخصيص ${cardsToAssign.size} كرت لنقطة ($agentName)")
         }
@@ -3197,8 +3319,12 @@ class MainViewModel(
 
     fun deleteSavedRouter(id: Long) {
         viewModelScope.launch {
-            val targetName = savedRouters.value.firstOrNull { it.id == id }?.name ?: "#$id"
+            val targetRouter = savedRouters.value.firstOrNull { it.id == id }
+            val targetName = targetRouter?.name ?: "#$id"
             database.appDao().deleteSavedRouter(id)
+            if (targetRouter != null) {
+                cloudSyncCoordinator?.deleteSavedRouter(targetRouter)
+            }
             recordSystemEvent("حذف", "سيرفر محفوظ", targetName, "تم حذف السيرفر ($targetName) من قائمة المحفوظات", "WARNING")
             _toastEvent.emit("تم حذف الراوتر من المحفوظات")
         }
@@ -3248,6 +3374,7 @@ class MainViewModel(
     fun deleteBatchHistory(batchId: String) {
         viewModelScope.launch {
             database.appDao().deleteBatch(batchId)
+            cloudSyncCoordinator?.deleteBatchHistory(batchId)
             recordSystemEvent("حذف", "دفعة كروت", batchId, "تم حذف سجل الدفعة ($batchId) من قاعدة البيانات", "SUCCESS")
         }
     }
@@ -3532,6 +3659,7 @@ class MainViewModel(
                         }
                         if (entities.isNotEmpty()) {
                             database.appDao().insertOrUpdateMonthlyProfitRecords(entities)
+                            cloudSyncCoordinator?.pushMonthlySummaries(months)
                         }
                     } catch (_: Exception) {}
                 }
@@ -3719,6 +3847,8 @@ class MainViewModel(
     override fun onCleared() {
         super.onCleared()
         stopAutoRefresh()
+        licenseManager?.stop()
+        cloudSyncCoordinator?.stop()
     }
 
     companion object {

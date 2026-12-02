@@ -1,0 +1,532 @@
+rules_version = '2';
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    // Global default-deny safety net
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    // Core Security Primitives
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isOwner(userId) {
+      return isSignedIn() && request.auth.uid == userId;
+    }
+
+    function isAdmin() {
+      return isSignedIn() &&
+             request.auth.token.email != null &&
+             request.auth.token.email == 'azamfahd25@gmail.com' &&
+             request.auth.token.email_verified == true;
+    }
+
+    function isValidId(id) {
+      return id is string &&
+             id.size() >= 1 &&
+             id.size() <= 128 &&
+             id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function hasValidServerTimestampsOnCreate() {
+      return incoming().createdAt is timestamp &&
+             incoming().createdAt <= request.time &&
+             incoming().updatedAt is timestamp &&
+             incoming().updatedAt <= request.time;
+    }
+
+    function hasValidServerTimestampsOnUpdate() {
+      return incoming().createdAt == existing().createdAt &&
+             incoming().updatedAt is timestamp &&
+             incoming().updatedAt <= request.time;
+    }
+
+    // Entity Validation Helpers
+    function isValidUserProfile(data, userId) {
+      return data.userId is string &&
+             data.userId == userId &&
+             data.email is string &&
+             data.email.size() <= 200 &&
+             data.displayName is string &&
+             data.displayName.size() <= 120 &&
+             data.lastSyncAt is int &&
+             data.lastSyncAt >= 0;
+    }
+
+    function isValidSavedRouter(data, userId) {
+      return data.userId is string &&
+             data.userId == userId &&
+             data.localId is int &&
+             data.localId >= 0 &&
+             data.name is string &&
+             data.name.size() >= 1 &&
+             data.name.size() <= 120 &&
+             data.ipAddress is string &&
+             data.ipAddress.size() >= 1 &&
+             data.ipAddress.size() <= 200 &&
+             data.port is int &&
+             data.port >= 1 &&
+             data.port <= 65535 &&
+             data.username is string &&
+             data.username.size() <= 100 &&
+             (!('password' in data) || (data.password is string && data.password.size() <= 200)) &&
+             data.useHttps is bool &&
+             data.lastConnectedTime is int &&
+             data.lastConnectedTime >= 0;
+    }
+
+    function isValidPosAgent(data, userId) {
+      return data.userId is string &&
+             data.userId == userId &&
+             data.localId is int &&
+             data.localId >= 0 &&
+             data.name is string &&
+             data.name.size() >= 1 &&
+             data.name.size() <= 120 &&
+             data.phone is string &&
+             data.phone.size() <= 40 &&
+             data.location is string &&
+             data.location.size() <= 120 &&
+             data.discountPercent is number &&
+             data.discountPercent >= 0 &&
+             data.discountPercent <= 100 &&
+             data.notes is string &&
+             data.notes.size() <= 500 &&
+             data.localCreatedAt is int &&
+             data.localCreatedAt >= 0;
+    }
+
+    function isValidPosPayment(data, userId) {
+      return data.userId is string &&
+             data.userId == userId &&
+             data.localId is int &&
+             data.localId >= 0 &&
+             data.agentLocalId is int &&
+             data.agentLocalId >= 0 &&
+             data.agentName is string &&
+             data.agentName.size() >= 1 &&
+             data.agentName.size() <= 120 &&
+             data.amount is number &&
+             data.amount >= 0 &&
+             data.amount <= 1000000000 &&
+             data.paymentDate is int &&
+             data.paymentDate >= 0 &&
+             data.paymentNote is string &&
+             data.paymentNote.size() <= 300;
+    }
+
+    function isValidPosCardAssignment(data, userId) {
+      return data.userId is string &&
+             data.userId == userId &&
+             data.localId is int &&
+             data.localId >= 0 &&
+             data.agentLocalId is int &&
+             data.agentLocalId >= 0 &&
+             data.agentName is string &&
+             data.agentName.size() >= 1 &&
+             data.agentName.size() <= 120 &&
+             data.cardName is string &&
+             data.cardName.size() >= 1 &&
+             data.cardName.size() <= 120 &&
+             data.batchId is string &&
+             data.batchId.size() <= 120 &&
+             data.profileName is string &&
+             data.profileName.size() <= 120 &&
+             data.priceAmount is number &&
+             data.priceAmount >= 0 &&
+             data.priceAmount <= 1000000000 &&
+             data.discountPercent is number &&
+             data.discountPercent >= 0 &&
+             data.discountPercent <= 100 &&
+             data.assignedAt is int &&
+             data.assignedAt >= 0 &&
+             data.sold is bool &&
+             data.soldAt is int &&
+             data.soldAt >= 0;
+    }
+
+    function isValidPackagePricing(data, userId) {
+      return data.userId is string &&
+             data.userId == userId &&
+             data.profileName is string &&
+             data.profileName.size() >= 1 &&
+             data.profileName.size() <= 120 &&
+             data.costPrice is number &&
+             data.costPrice >= 0 &&
+             data.costPrice <= 1000000000 &&
+             data.salePrice is number &&
+             data.salePrice >= 0 &&
+             data.salePrice <= 1000000000 &&
+             data.localUpdatedAt is int &&
+             data.localUpdatedAt >= 0;
+    }
+
+    function isValidBatchHistory(data, userId) {
+      return data.userId is string &&
+             data.userId == userId &&
+             data.batchId is string &&
+             data.batchId.size() >= 1 &&
+             data.batchId.size() <= 120 &&
+             data.name is string &&
+             data.name.size() >= 1 &&
+             data.name.size() <= 150 &&
+             data.profileName is string &&
+             data.profileName.size() <= 120 &&
+             data.cardCount is int &&
+             data.cardCount >= 0 &&
+             data.cardCount <= 100000 &&
+             data.price is string &&
+             data.price.size() <= 60 &&
+             data.localCreatedAt is int &&
+             data.localCreatedAt >= 0;
+    }
+
+    function isValidMonthKeyFormat(key) {
+      return key is string &&
+             key.matches('^20(2[0-9]|3[0-5])-(0[1-9]|1[0-2])$');
+    }
+
+    function isValidMonthlyProfit(data, userId, monthKey) {
+      return data.userId is string &&
+             data.userId == userId &&
+             data.monthKey is string &&
+             data.monthKey == monthKey &&
+             isValidMonthKeyFormat(data.monthKey) &&
+             data.monthNameAr is string &&
+             data.monthNameAr.size() >= 1 &&
+             data.monthNameAr.size() <= 60 &&
+             data.year is int &&
+             data.year >= 2020 &&
+             data.year <= 2035 &&
+             data.month is int &&
+             data.month >= 1 &&
+             data.month <= 12 &&
+             data.yearMonthSerial is int &&
+             data.yearMonthSerial == (data.year * 12 + data.month) &&
+             data.totalRevenue is number &&
+             data.totalRevenue >= 0 &&
+             data.totalRevenue <= 1000000000 &&
+             data.totalCost is number &&
+             data.totalCost >= 0 &&
+             data.totalCost <= 1000000000 &&
+             data.netProfit is number &&
+             data.netProfit >= 0 &&
+             data.netProfit <= 1000000000 &&
+             data.soldCardsCount is int &&
+             data.soldCardsCount >= 0 &&
+             data.soldCardsCount <= 10000000 &&
+             data.totalCardsCount is int &&
+             data.totalCardsCount >= data.soldCardsCount &&
+             data.totalCardsCount <= 10000000 &&
+             data.topSellingProfile is string &&
+             data.topSellingProfile.size() <= 120 &&
+             data.totalBytesConsumed is int &&
+             data.totalBytesConsumed >= 0 &&
+             data.packageBreakdown is list &&
+             data.packageBreakdown.size() <= 50 &&
+             (data.packageBreakdown.size() == 0 || (
+               data.packageBreakdown[0] is map &&
+               data.packageBreakdown[0].packageName is string &&
+               data.packageBreakdown[0].packageName.size() >= 1 &&
+               data.packageBreakdown[0].packageName.size() <= 120 &&
+               data.packageBreakdown[0].cardsSold is int &&
+               data.packageBreakdown[0].cardsSold >= 0 &&
+               data.packageBreakdown[0].totalRevenue is number &&
+               data.packageBreakdown[0].totalRevenue >= 0 &&
+               data.packageBreakdown[0].netProfit is number &&
+               data.packageBreakdown[0].netProfit >= 0 &&
+               data.packageBreakdown[0].sharePercentage is number &&
+               data.packageBreakdown[0].sharePercentage >= 0 &&
+               data.packageBreakdown[0].sharePercentage <= 100.1
+             ));
+    }
+
+    function isValidSubscription(data, userId) {
+      return data.userId is string &&
+             data.userId == userId &&
+             data.email is string &&
+             data.email.size() <= 200 &&
+             data.displayName is string &&
+             data.displayName.size() <= 120 &&
+             data.licenseStatus in ['TRIAL', 'ACTIVE', 'EXPIRED', 'SUSPENDED'] &&
+             data.trialStartedAt is timestamp &&
+             data.trialStartedAt <= request.time &&
+             data.trialDays is int &&
+             data.trialDays >= 0 &&
+             data.trialDays <= 3650 &&
+             (!('subscriptionStartedAt' in data) || (data.subscriptionStartedAt is timestamp && data.subscriptionStartedAt <= request.time)) &&
+             (!('subscriptionExpiresAt' in data) || data.subscriptionExpiresAt is timestamp) &&
+             data.approvedPlanDays is int &&
+             data.approvedPlanDays >= 0 &&
+             data.approvedPlanDays <= 3650 &&
+             data.approvedPlanLabel is string &&
+             data.approvedPlanLabel.size() <= 80 &&
+             data.requestStatus in ['NONE', 'PENDING', 'APPROVED', 'REJECTED'] &&
+             data.requestedPlanKey is string &&
+             data.requestedPlanKey.size() <= 40 &&
+             data.requestedDays is int &&
+             data.requestedDays >= 0 &&
+             data.requestedDays <= 3650 &&
+             data.requestedPlanLabel is string &&
+             data.requestedPlanLabel.size() <= 80 &&
+             data.contactPhone is string &&
+             data.contactPhone.size() <= 40 &&
+             data.requestNote is string &&
+             data.requestNote.size() <= 500 &&
+             data.adminNote is string &&
+             data.adminNote.size() <= 500 &&
+             data.approvedByEmail is string &&
+             data.approvedByEmail.size() <= 200 &&
+             (!('requestedAt' in data) || (data.requestedAt is timestamp && data.requestedAt <= request.time)) &&
+             (!('approvedAt' in data) || (data.approvedAt is timestamp && data.approvedAt <= request.time));
+    }
+
+    function isInitialTrialCreate(data, userId) {
+      return data.keys().hasAll([
+               'userId', 'email', 'displayName', 'licenseStatus',
+               'trialStartedAt', 'trialDays', 'approvedPlanDays', 'approvedPlanLabel',
+               'requestStatus', 'requestedPlanKey', 'requestedDays', 'requestedPlanLabel',
+               'contactPhone', 'requestNote', 'adminNote', 'approvedByEmail',
+               'createdAt', 'updatedAt'
+             ]) &&
+             data.keys().hasOnly([
+               'userId', 'email', 'displayName', 'licenseStatus',
+               'trialStartedAt', 'trialDays', 'approvedPlanDays', 'approvedPlanLabel',
+               'requestStatus', 'requestedPlanKey', 'requestedDays', 'requestedPlanLabel',
+               'contactPhone', 'requestNote', 'adminNote', 'approvedByEmail',
+               'createdAt', 'updatedAt'
+             ]) &&
+             data.licenseStatus == 'TRIAL' &&
+             data.trialDays == 3 &&
+             data.approvedPlanDays == 0 &&
+             data.approvedPlanLabel == '' &&
+             data.requestStatus == 'NONE' &&
+             data.requestedPlanKey == '' &&
+             data.requestedDays == 0 &&
+             data.requestedPlanLabel == '' &&
+             data.contactPhone == '' &&
+             data.requestNote == '' &&
+             data.adminNote == '' &&
+             data.approvedByEmail == '';
+    }
+
+    // Subscriptions & Activation Requests (Top-level for Owner Console + Firebase Console)
+    match /subscriptions/{userId} {
+      allow get: if isValidId(userId) && (isOwner(userId) || isAdmin());
+      allow list: if isAdmin();
+
+      allow create: if isValidId(userId) &&
+                       hasValidServerTimestampsOnCreate() &&
+                       isValidSubscription(incoming(), userId) && (
+                         (isOwner(userId) && isInitialTrialCreate(incoming(), userId)) ||
+                         (isAdmin() && incoming().keys().hasAll([
+                           'userId', 'email', 'displayName', 'licenseStatus',
+                           'trialStartedAt', 'trialDays', 'approvedPlanDays', 'approvedPlanLabel',
+                           'requestStatus', 'requestedPlanKey', 'requestedDays', 'requestedPlanLabel',
+                           'contactPhone', 'requestNote', 'adminNote', 'approvedByEmail',
+                           'createdAt', 'updatedAt'
+                         ]) && incoming().keys().hasOnly([
+                           'userId', 'email', 'displayName', 'licenseStatus',
+                           'trialStartedAt', 'trialDays', 'subscriptionStartedAt', 'subscriptionExpiresAt',
+                           'approvedPlanDays', 'approvedPlanLabel', 'requestStatus', 'requestedPlanKey',
+                           'requestedDays', 'requestedPlanLabel', 'contactPhone', 'requestNote',
+                           'adminNote', 'approvedByEmail', 'requestedAt', 'approvedAt',
+                           'createdAt', 'updatedAt'
+                         ]))
+                       );
+
+      allow update: if isValidId(userId) &&
+                       isValidSubscription(incoming(), userId) &&
+                       incoming().userId == existing().userId &&
+                       hasValidServerTimestampsOnUpdate() && (
+                         (isAdmin() && incoming().diff(existing()).affectedKeys().hasOnly([
+                           'email', 'displayName', 'licenseStatus',
+                           'trialStartedAt', 'trialDays',
+                           'subscriptionStartedAt', 'subscriptionExpiresAt',
+                           'approvedPlanDays', 'approvedPlanLabel',
+                           'requestStatus', 'requestedPlanKey', 'requestedDays', 'requestedPlanLabel',
+                           'contactPhone', 'requestNote',
+                           'adminNote', 'approvedByEmail', 'approvedAt', 'updatedAt'
+                         ])) ||
+                         (isOwner(userId) &&
+                          incoming().diff(existing()).affectedKeys().hasOnly(['email', 'displayName', 'updatedAt'])) ||
+                         (isOwner(userId) &&
+                          incoming().requestStatus == 'PENDING' &&
+                          incoming().requestedDays >= 1 &&
+                          incoming().requestedDays <= 3650 &&
+                          incoming().requestedAt is timestamp &&
+                          incoming().requestedAt <= request.time &&
+                          incoming().diff(existing()).affectedKeys().hasOnly([
+                            'email', 'displayName', 'requestStatus',
+                            'requestedPlanKey', 'requestedDays', 'requestedPlanLabel',
+                            'contactPhone', 'requestNote', 'requestedAt', 'updatedAt'
+                          ]))
+                       );
+
+      allow delete: if isValidId(userId) && isAdmin();
+    }
+
+    // User-Scoped Subcollections
+    match /users/{userId} {
+
+      match /profile/{profileId} {
+        allow get: if isOwner(userId) && profileId == 'account';
+        allow list: if isOwner(userId);
+        allow create: if isOwner(userId) &&
+                         profileId == 'account' &&
+                         incoming().keys().hasAll(['userId', 'email', 'displayName', 'lastSyncAt', 'createdAt', 'updatedAt']) &&
+                         incoming().keys().hasOnly(['userId', 'email', 'displayName', 'lastSyncAt', 'createdAt', 'updatedAt']) &&
+                         hasValidServerTimestampsOnCreate() &&
+                         isValidUserProfile(incoming(), userId);
+        allow update: if isOwner(userId) &&
+                         profileId == 'account' &&
+                         isValidUserProfile(incoming(), userId) &&
+                         incoming().userId == existing().userId &&
+                         hasValidServerTimestampsOnUpdate() &&
+                         incoming().diff(existing()).affectedKeys().hasOnly(['email', 'displayName', 'lastSyncAt', 'updatedAt']);
+        allow delete: if isOwner(userId) && profileId == 'account';
+      }
+
+      match /saved_routers/{routerId} {
+        allow get: if isOwner(userId) && isValidId(routerId);
+        allow list: if isOwner(userId);
+        allow create: if isOwner(userId) &&
+                         isValidId(routerId) &&
+                         incoming().keys().hasAll(['userId', 'localId', 'name', 'ipAddress', 'port', 'username', 'useHttps', 'lastConnectedTime', 'createdAt', 'updatedAt']) &&
+                         incoming().keys().hasOnly(['userId', 'localId', 'name', 'ipAddress', 'port', 'username', 'password', 'useHttps', 'lastConnectedTime', 'createdAt', 'updatedAt']) &&
+                         hasValidServerTimestampsOnCreate() &&
+                         isValidSavedRouter(incoming(), userId);
+        allow update: if isOwner(userId) &&
+                         isValidId(routerId) &&
+                         isValidSavedRouter(incoming(), userId) &&
+                         incoming().userId == existing().userId &&
+                         hasValidServerTimestampsOnUpdate() &&
+                         incoming().diff(existing()).affectedKeys().hasOnly(['localId', 'name', 'ipAddress', 'port', 'username', 'password', 'useHttps', 'lastConnectedTime', 'updatedAt']);
+        allow delete: if isOwner(userId) && isValidId(routerId);
+      }
+
+      match /pos_agents/{agentId} {
+        allow get: if isOwner(userId) && isValidId(agentId);
+        allow list: if isOwner(userId);
+        allow create: if isOwner(userId) &&
+                         isValidId(agentId) &&
+                         incoming().keys().hasAll(['userId', 'localId', 'name', 'phone', 'location', 'discountPercent', 'notes', 'localCreatedAt', 'createdAt', 'updatedAt']) &&
+                         incoming().keys().hasOnly(['userId', 'localId', 'name', 'phone', 'location', 'discountPercent', 'notes', 'localCreatedAt', 'createdAt', 'updatedAt']) &&
+                         hasValidServerTimestampsOnCreate() &&
+                         isValidPosAgent(incoming(), userId);
+        allow update: if isOwner(userId) &&
+                         isValidId(agentId) &&
+                         isValidPosAgent(incoming(), userId) &&
+                         incoming().userId == existing().userId &&
+                         hasValidServerTimestampsOnUpdate() &&
+                         incoming().diff(existing()).affectedKeys().hasOnly(['localId', 'name', 'phone', 'location', 'discountPercent', 'notes', 'localCreatedAt', 'updatedAt']);
+        allow delete: if isOwner(userId) && isValidId(agentId);
+      }
+
+      match /pos_payments/{paymentId} {
+        allow get: if isOwner(userId) && isValidId(paymentId);
+        allow list: if isOwner(userId);
+        allow create: if isOwner(userId) &&
+                         isValidId(paymentId) &&
+                         incoming().keys().hasAll(['userId', 'localId', 'agentLocalId', 'agentName', 'amount', 'paymentDate', 'paymentNote', 'createdAt', 'updatedAt']) &&
+                         incoming().keys().hasOnly(['userId', 'localId', 'agentLocalId', 'agentName', 'amount', 'paymentDate', 'paymentNote', 'createdAt', 'updatedAt']) &&
+                         hasValidServerTimestampsOnCreate() &&
+                         isValidPosPayment(incoming(), userId);
+        allow update: if isOwner(userId) &&
+                         isValidId(paymentId) &&
+                         isValidPosPayment(incoming(), userId) &&
+                         incoming().userId == existing().userId &&
+                         hasValidServerTimestampsOnUpdate() &&
+                         incoming().diff(existing()).affectedKeys().hasOnly(['localId', 'agentLocalId', 'agentName', 'amount', 'paymentDate', 'paymentNote', 'updatedAt']);
+        allow delete: if isOwner(userId) && isValidId(paymentId);
+      }
+
+      match /pos_card_assignments/{assignmentId} {
+        allow get: if isOwner(userId) && isValidId(assignmentId);
+        allow list: if isOwner(userId);
+        allow create: if isOwner(userId) &&
+                         isValidId(assignmentId) &&
+                         incoming().keys().hasAll(['userId', 'localId', 'agentLocalId', 'agentName', 'cardName', 'batchId', 'profileName', 'priceAmount', 'discountPercent', 'assignedAt', 'sold', 'soldAt', 'createdAt', 'updatedAt']) &&
+                         incoming().keys().hasOnly(['userId', 'localId', 'agentLocalId', 'agentName', 'cardName', 'batchId', 'profileName', 'priceAmount', 'discountPercent', 'assignedAt', 'sold', 'soldAt', 'createdAt', 'updatedAt']) &&
+                         hasValidServerTimestampsOnCreate() &&
+                         isValidPosCardAssignment(incoming(), userId);
+        allow update: if isOwner(userId) &&
+                         isValidId(assignmentId) &&
+                         isValidPosCardAssignment(incoming(), userId) &&
+                         incoming().userId == existing().userId &&
+                         hasValidServerTimestampsOnUpdate() &&
+                         incoming().diff(existing()).affectedKeys().hasOnly(['localId', 'agentLocalId', 'agentName', 'cardName', 'batchId', 'profileName', 'priceAmount', 'discountPercent', 'assignedAt', 'sold', 'soldAt', 'updatedAt']);
+        allow delete: if isOwner(userId) && isValidId(assignmentId);
+      }
+
+      match /package_pricing/{pricingId} {
+        allow get: if isOwner(userId) && isValidId(pricingId);
+        allow list: if isOwner(userId);
+        allow create: if isOwner(userId) &&
+                         isValidId(pricingId) &&
+                         incoming().keys().hasAll(['userId', 'profileName', 'costPrice', 'salePrice', 'localUpdatedAt', 'createdAt', 'updatedAt']) &&
+                         incoming().keys().hasOnly(['userId', 'profileName', 'costPrice', 'salePrice', 'localUpdatedAt', 'createdAt', 'updatedAt']) &&
+                         hasValidServerTimestampsOnCreate() &&
+                         isValidPackagePricing(incoming(), userId);
+        allow update: if isOwner(userId) &&
+                         isValidId(pricingId) &&
+                         isValidPackagePricing(incoming(), userId) &&
+                         incoming().userId == existing().userId &&
+                         hasValidServerTimestampsOnUpdate() &&
+                         incoming().diff(existing()).affectedKeys().hasOnly(['profileName', 'costPrice', 'salePrice', 'localUpdatedAt', 'updatedAt']);
+        allow delete: if isOwner(userId) && isValidId(pricingId);
+      }
+
+      match /batch_history/{batchDocId} {
+        allow get: if isOwner(userId) && isValidId(batchDocId);
+        allow list: if isOwner(userId);
+        allow create: if isOwner(userId) &&
+                         isValidId(batchDocId) &&
+                         incoming().keys().hasAll(['userId', 'batchId', 'name', 'profileName', 'cardCount', 'price', 'localCreatedAt', 'createdAt', 'updatedAt']) &&
+                         incoming().keys().hasOnly(['userId', 'batchId', 'name', 'profileName', 'cardCount', 'price', 'localCreatedAt', 'createdAt', 'updatedAt']) &&
+                         hasValidServerTimestampsOnCreate() &&
+                         isValidBatchHistory(incoming(), userId);
+        allow update: if isOwner(userId) &&
+                         isValidId(batchDocId) &&
+                         isValidBatchHistory(incoming(), userId) &&
+                         incoming().userId == existing().userId &&
+                         hasValidServerTimestampsOnUpdate() &&
+                         incoming().diff(existing()).affectedKeys().hasOnly(['batchId', 'name', 'profileName', 'cardCount', 'price', 'localCreatedAt', 'updatedAt']);
+        allow delete: if isOwner(userId) && isValidId(batchDocId);
+      }
+
+      match /monthly_profits/{monthKey} {
+        allow get: if isOwner(userId) && isValidMonthKeyFormat(monthKey);
+        allow list: if isOwner(userId);
+        allow create: if isOwner(userId) &&
+                         isValidMonthKeyFormat(monthKey) &&
+                         incoming().keys().hasAll(['userId', 'monthKey', 'monthNameAr', 'year', 'month', 'yearMonthSerial', 'totalRevenue', 'totalCost', 'netProfit', 'soldCardsCount', 'totalCardsCount', 'topSellingProfile', 'totalBytesConsumed', 'packageBreakdown', 'createdAt', 'updatedAt']) &&
+                         incoming().keys().hasOnly(['userId', 'monthKey', 'monthNameAr', 'year', 'month', 'yearMonthSerial', 'totalRevenue', 'totalCost', 'netProfit', 'soldCardsCount', 'totalCardsCount', 'topSellingProfile', 'totalBytesConsumed', 'packageBreakdown', 'createdAt', 'updatedAt']) &&
+                         hasValidServerTimestampsOnCreate() &&
+                         isValidMonthlyProfit(incoming(), userId, monthKey);
+        allow update: if isOwner(userId) &&
+                         isValidMonthKeyFormat(monthKey) &&
+                         isValidMonthlyProfit(incoming(), userId, monthKey) &&
+                         incoming().userId == existing().userId &&
+                         incoming().monthKey == existing().monthKey &&
+                         incoming().year == existing().year &&
+                         incoming().month == existing().month &&
+                         incoming().yearMonthSerial == existing().yearMonthSerial &&
+                         hasValidServerTimestampsOnUpdate() &&
+                         incoming().diff(existing()).affectedKeys().hasOnly(['monthNameAr', 'totalRevenue', 'totalCost', 'netProfit', 'soldCardsCount', 'totalCardsCount', 'topSellingProfile', 'totalBytesConsumed', 'packageBreakdown', 'updatedAt']);
+        allow delete: if isOwner(userId) && isValidMonthKeyFormat(monthKey);
+      }
+    }
+  }
+}

@@ -67,6 +67,7 @@ enum class MainTab(val title: String, val icon: ImageVector) {
 @Composable
 fun MainScreen(
     viewModel: MainViewModel,
+    onSignOut: () -> Unit = {},
     modifier: Modifier = Modifier
 ) {
     val navController = rememberNavController()
@@ -80,11 +81,19 @@ fun MainScreen(
     val updateCheckState by viewModel.updateCheckState.collectAsStateWithLifecycle()
     val updateDownloadState by viewModel.updateDownloadState.collectAsStateWithLifecycle()
     val showUpdateBanner by viewModel.showUpdateBanner.collectAsStateWithLifecycle()
+    val cloudSyncState by viewModel.cloudSyncUiState.collectAsStateWithLifecycle()
+    val licenseUiState by viewModel.licenseUiState.collectAsStateWithLifecycle()
+    val isOwnerAdmin by viewModel.isOwnerAdmin.collectAsStateWithLifecycle()
+    val adminSubscriptions by viewModel.adminSubscriptions.collectAsStateWithLifecycle()
+    val pendingAdminCount by viewModel.pendingAdminCount.collectAsStateWithLifecycle()
     
     var showBatchGeneratorDialog by remember { mutableStateOf(false) }
     var preselectedAgentIdForBatch by remember { mutableLongStateOf(0L) }
     var showWelcomeDialog by remember { mutableStateOf(true) }
     var showUpdateDialog by remember { mutableStateOf(false) }
+    var showCloudSyncDialog by remember { mutableStateOf(false) }
+    var showRequestActivationDialog by remember { mutableStateOf(false) }
+    var showAdminDashboard by remember { mutableStateOf(false) }
     
     val snackbarHostState = remember { SnackbarHostState() }
 
@@ -210,6 +219,20 @@ fun MainScreen(
                         }
                     }
 
+                    if (isOwnerAdmin) {
+                        AdminDashboardTopBarButton(
+                            pendingCount = pendingAdminCount,
+                            onClick = { showAdminDashboard = true },
+                            modifier = Modifier.padding(end = 4.dp)
+                        )
+                    }
+
+                    CloudSyncTopBarChip(
+                        syncUiState = cloudSyncState,
+                        onClick = { showCloudSyncDialog = true },
+                        modifier = Modifier.padding(end = 4.dp)
+                    )
+
                     StatusPill(
                         text = when {
                             connectedState?.isSyncing == true -> "جاري المزامنة..."
@@ -257,6 +280,12 @@ fun MainScreen(
                         .height(2.dp)
                 )
             }
+            // Trial / Expiring Soon Banner
+            TrialOrExpiryBanner(
+                licenseUiState = licenseUiState,
+                onRequestActivationClick = { showRequestActivationDialog = true }
+            )
+
             // Update Banner
             if (showUpdateBanner && updateCheckState is UpdateCheckState.UpdateAvailable) {
                 val availableRelease = (updateCheckState as UpdateCheckState.UpdateAvailable).release
@@ -303,7 +332,8 @@ fun MainScreen(
                         },
                         onOpenAnalytics = { username, type ->
                             navController.navigate(Screen.UsageAnalytics(username, type))
-                        }
+                        },
+                        onSignOut = onSignOut
                     )
                 }
                 composable<Screen.UsageAnalytics> { backStackEntry ->
@@ -520,6 +550,48 @@ fun MainScreen(
             }
         )
     }
+    if (showCloudSyncDialog) {
+        CloudSyncStatusDialog(
+            syncUiState = cloudSyncState,
+            onSyncNow = { viewModel.syncCloudNow() },
+            onSignOut = onSignOut,
+            onSignedInSuccess = { showCloudSyncDialog = false },
+            onDismiss = { showCloudSyncDialog = false },
+            licenseUiState = licenseUiState,
+            isOwnerAdmin = isOwnerAdmin,
+            onOpenRequestActivation = { showRequestActivationDialog = true },
+            onOpenAdminDashboard = { showAdminDashboard = true }
+        )
+    }
+
+    if (showRequestActivationDialog) {
+        RequestActivationDialog(
+            licenseUiState = licenseUiState,
+            onSubmitRequest = { plan, phone, note ->
+                viewModel.submitActivationRequest(plan, phone, note)
+            },
+            onDismiss = { showRequestActivationDialog = false }
+        )
+    }
+
+    if (showAdminDashboard && isOwnerAdmin) {
+        AdminSubscriptionsDialog(
+            subscriptions = adminSubscriptions,
+            onApproveOrExtend = { targetUid, days, label, adminNote, extendIfActive ->
+                viewModel.adminApproveOrExtendSubscription(targetUid, days, label, adminNote, extendIfActive)
+            },
+            onRejectRequest = { targetUid, adminNote ->
+                viewModel.adminRejectSubscriptionRequest(targetUid, adminNote)
+            },
+            onSetSuspended = { targetUid, suspended, adminNote ->
+                viewModel.adminSetUserSuspended(targetUid, suspended, adminNote)
+            },
+            onGrantFreshTrial = { targetUid, days, adminNote ->
+                viewModel.adminGrantFreshTrial(targetUid, days, adminNote)
+            },
+            onDismiss = { showAdminDashboard = false }
+        )
+    }
 }
 
 @Composable
@@ -532,7 +604,8 @@ fun MainPagerContent(
     onOpenPrintScreen: (List<com.example.data.model.HotspotCard>) -> Unit,
     onOpenSessionDetail: (String) -> Unit,
     onOpenAdminAudit: () -> Unit,
-    onOpenAnalytics: (String, String) -> Unit
+    onOpenAnalytics: (String, String) -> Unit,
+    onSignOut: () -> Unit = {}
 ) {
     val pagerState = rememberPagerState(initialPage = 0) { MainTab.entries.size }
     val scope = rememberCoroutineScope()
@@ -635,6 +708,7 @@ fun MainPagerContent(
                     viewModel = viewModel,
                     onNavigateToCards = { scope.launch { pagerState.animateScrollToPage(MainTab.CARDS.ordinal) } },
                     onNavigateToPosAgents = { scope.launch { pagerState.animateScrollToPage(MainTab.POS_AGENTS.ordinal) } },
+                    onSignOut = onSignOut,
                     modifier = Modifier.padding(bottom = 78.dp)
                 )
                 MainTab.LOGS -> SystemEventLogScreen(

@@ -82,6 +82,7 @@ fun FinanceAnalyticsScreen(
     viewModel: MainViewModel,
     onNavigateToCards: () -> Unit,
     onNavigateToPosAgents: () -> Unit,
+    onSignOut: () -> Unit = {},
     modifier: Modifier = Modifier
 ) {
     val revenueSummary by viewModel.revenueAnalytics.collectAsStateWithLifecycle()
@@ -90,10 +91,12 @@ fun FinanceAnalyticsScreen(
     val posAgents by viewModel.posSummaries.collectAsStateWithLifecycle()
     val selectedTimeFilter by viewModel.selectedTimeFilter.collectAsStateWithLifecycle()
     val connectionState by viewModel.connectionState.collectAsStateWithLifecycle()
+    val cloudSyncState by viewModel.cloudSyncUiState.collectAsStateWithLifecycle()
 
     var selectedTab by remember { mutableStateOf(FinanceTab.OVERVIEW) }
     var selectedMonthKey by remember { mutableStateOf<String?>(null) }
     var pkgToEditPrice by remember { mutableStateOf<DetailedPackageProfitStat?>(null) }
+    var showCloudSyncDialog by remember { mutableStateOf(false) }
 
     // Filter mode: "ALL" (all months), "LAST_6" (latest 6 months), or specific year string e.g. "2026"
     var activeMonthFilter by remember { mutableStateOf("ALL") }
@@ -155,6 +158,7 @@ fun FinanceAnalyticsScreen(
                     verticalAlignment = Alignment.CenterVertically
                 ) {
                     Row(
+                        modifier = Modifier.weight(1f),
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(8.dp)
                     ) {
@@ -172,7 +176,7 @@ fun FinanceAnalyticsScreen(
                                 modifier = Modifier.size(22.dp)
                             )
                         }
-                        Column {
+                        Column(modifier = Modifier.weight(1f, fill = false)) {
                             Text(
                                 text = "مركز الأرباح والمبيعات المالي",
                                 style = MaterialTheme.typography.titleMedium,
@@ -186,9 +190,28 @@ fun FinanceAnalyticsScreen(
                         }
                     }
 
-                    IconButton(onClick = { viewModel.refreshData(forceLiveRefresh = true, notifyOnError = true) }) {
-                        Icon(Icons.Default.Refresh, contentDescription = "تحديث", tint = MaterialTheme.colorScheme.primary)
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(4.dp)
+                    ) {
+                        CloudSyncTopBarChip(
+                            syncUiState = cloudSyncState,
+                            onClick = { showCloudSyncDialog = true }
+                        )
+                        IconButton(onClick = { viewModel.refreshData(forceLiveRefresh = true, notifyOnError = true) }) {
+                            Icon(Icons.Default.Refresh, contentDescription = "تحديث", tint = MaterialTheme.colorScheme.primary)
+                        }
                     }
+                }
+
+                if (showCloudSyncDialog) {
+                    CloudSyncStatusDialog(
+                        syncUiState = cloudSyncState,
+                        onSyncNow = { viewModel.syncCloudNow() },
+                        onSignOut = onSignOut,
+                        onSignedInSuccess = { showCloudSyncDialog = false },
+                        onDismiss = { showCloudSyncDialog = false }
+                    )
                 }
 
                 Spacer(modifier = Modifier.height(10.dp))

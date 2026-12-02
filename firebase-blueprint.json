@@ -1,0 +1,237 @@
+{
+  "entities": {
+    "CloudUserProfile": {
+      "title": "CloudUserProfile",
+      "description": "Authenticated user's sync profile metadata stored under /users/{userId}/profile/account.",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string", "description": "Owner Firebase Auth UID" },
+        "email": { "type": "string", "description": "Google account email" },
+        "displayName": { "type": "string", "description": "Display name" },
+        "lastSyncAt": { "type": "integer", "description": "Last sync epoch millis" },
+        "createdAt": { "type": "string", "format": "date-time", "description": "Server timestamp (FieldValue.serverTimestamp())" },
+        "updatedAt": { "type": "string", "format": "date-time", "description": "Server timestamp (FieldValue.serverTimestamp())" }
+      },
+      "required": ["userId", "email", "displayName", "lastSyncAt", "createdAt", "updatedAt"]
+    },
+    "CloudSavedRouter": {
+      "title": "CloudSavedRouter",
+      "description": "Saved MikroTik router connection configuration.",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string" },
+        "localId": { "type": "integer" },
+        "name": { "type": "string" },
+        "ipAddress": { "type": "string" },
+        "port": { "type": "integer" },
+        "username": { "type": "string" },
+        "password": { "type": "string" },
+        "useHttps": { "type": "boolean" },
+        "lastConnectedTime": { "type": "integer" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["userId", "localId", "name", "ipAddress", "port", "username", "useHttps", "lastConnectedTime", "createdAt", "updatedAt"]
+    },
+    "CloudPosAgent": {
+      "title": "CloudPosAgent",
+      "description": "POS reseller / agent account.",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string" },
+        "localId": { "type": "integer" },
+        "name": { "type": "string" },
+        "phone": { "type": "string" },
+        "location": { "type": "string" },
+        "discountPercent": { "type": "number" },
+        "notes": { "type": "string" },
+        "localCreatedAt": { "type": "integer" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["userId", "localId", "name", "phone", "location", "discountPercent", "notes", "localCreatedAt", "createdAt", "updatedAt"]
+    },
+    "CloudPosPayment": {
+      "title": "CloudPosPayment",
+      "description": "POS agent payment receipt.",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string" },
+        "localId": { "type": "integer" },
+        "agentLocalId": { "type": "integer" },
+        "agentName": { "type": "string" },
+        "amount": { "type": "number" },
+        "paymentDate": { "type": "integer" },
+        "paymentNote": { "type": "string" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["userId", "localId", "agentLocalId", "agentName", "amount", "paymentDate", "paymentNote", "createdAt", "updatedAt"]
+    },
+    "CloudPosCardAssignment": {
+      "title": "CloudPosCardAssignment",
+      "description": "Voucher/card assignment to a POS agent.",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string" },
+        "localId": { "type": "integer" },
+        "agentLocalId": { "type": "integer" },
+        "agentName": { "type": "string" },
+        "cardName": { "type": "string" },
+        "batchId": { "type": "string" },
+        "profileName": { "type": "string" },
+        "priceAmount": { "type": "number" },
+        "discountPercent": { "type": "number" },
+        "assignedAt": { "type": "integer" },
+        "sold": { "type": "boolean" },
+        "soldAt": { "type": "integer" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["userId", "localId", "agentLocalId", "agentName", "cardName", "batchId", "profileName", "priceAmount", "discountPercent", "assignedAt", "sold", "soldAt", "createdAt", "updatedAt"]
+    },
+    "CloudPackagePricing": {
+      "title": "CloudPackagePricing",
+      "description": "Cost and sale pricing per hotspot profile.",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string" },
+        "profileName": { "type": "string" },
+        "costPrice": { "type": "number" },
+        "salePrice": { "type": "number" },
+        "localUpdatedAt": { "type": "integer" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["userId", "profileName", "costPrice", "salePrice", "localUpdatedAt", "createdAt", "updatedAt"]
+    },
+    "CloudBatchHistory": {
+      "title": "CloudBatchHistory",
+      "description": "Generated voucher batch metadata.",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string" },
+        "batchId": { "type": "string" },
+        "name": { "type": "string" },
+        "profileName": { "type": "string" },
+        "cardCount": { "type": "integer" },
+        "price": { "type": "string" },
+        "localCreatedAt": { "type": "integer" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["userId", "batchId", "name", "profileName", "cardCount", "price", "localCreatedAt", "createdAt", "updatedAt"]
+    },
+    "MonthlyProfitCloudRecord": {
+      "title": "MonthlyProfitCloudRecord",
+      "description": "Monthly financial analytics and profit summary.",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string" },
+        "monthKey": { "type": "string" },
+        "monthNameAr": { "type": "string" },
+        "year": { "type": "integer" },
+        "month": { "type": "integer" },
+        "yearMonthSerial": { "type": "integer" },
+        "totalRevenue": { "type": "number" },
+        "totalCost": { "type": "number" },
+        "netProfit": { "type": "number" },
+        "soldCardsCount": { "type": "integer" },
+        "totalCardsCount": { "type": "integer" },
+        "topSellingProfile": { "type": "string" },
+        "totalBytesConsumed": { "type": "integer" },
+        "packageBreakdown": { "type": "array" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["userId", "monthKey", "monthNameAr", "year", "month", "yearMonthSerial", "totalRevenue", "totalCost", "netProfit", "soldCardsCount", "totalCardsCount", "topSellingProfile", "totalBytesConsumed", "packageBreakdown", "createdAt", "updatedAt"]
+    },
+    "UserSubscription": {
+      "title": "UserSubscription",
+      "description": "Per-user 3-day free trial, paid subscription license, and activation request state managed by the owner admin and Firebase Console.",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string" },
+        "email": { "type": "string" },
+        "displayName": { "type": "string" },
+        "licenseStatus": { "type": "string", "enum": ["TRIAL", "ACTIVE", "EXPIRED", "SUSPENDED"] },
+        "trialStartedAt": { "type": "string", "format": "date-time" },
+        "trialDays": { "type": "integer" },
+        "subscriptionStartedAt": { "type": "string", "format": "date-time" },
+        "subscriptionExpiresAt": { "type": "string", "format": "date-time" },
+        "approvedPlanDays": { "type": "integer" },
+        "approvedPlanLabel": { "type": "string" },
+        "requestStatus": { "type": "string", "enum": ["NONE", "PENDING", "APPROVED", "REJECTED"] },
+        "requestedPlanKey": { "type": "string" },
+        "requestedDays": { "type": "integer" },
+        "requestedPlanLabel": { "type": "string" },
+        "contactPhone": { "type": "string" },
+        "requestNote": { "type": "string" },
+        "adminNote": { "type": "string" },
+        "approvedByEmail": { "type": "string" },
+        "requestedAt": { "type": "string", "format": "date-time" },
+        "approvedAt": { "type": "string", "format": "date-time" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "userId",
+        "email",
+        "displayName",
+        "licenseStatus",
+        "trialStartedAt",
+        "trialDays",
+        "approvedPlanDays",
+        "approvedPlanLabel",
+        "requestStatus",
+        "requestedPlanKey",
+        "requestedDays",
+        "requestedPlanLabel",
+        "contactPhone",
+        "requestNote",
+        "adminNote",
+        "approvedByEmail",
+        "createdAt",
+        "updatedAt"
+      ]
+    }
+  },
+  "firestore": {
+    "/subscriptions/{userId}": {
+      "schema": { "$ref": "#/entities/UserSubscription" },
+      "description": "User subscription licenses, 3-day free trials, and activation requests keyed by Firebase Auth UID."
+    },
+    "/users/{userId}/profile/{profileId}": {
+      "schema": { "$ref": "#/entities/CloudUserProfile" },
+      "description": "Per-user sync account metadata document ('account')."
+    },
+    "/users/{userId}/saved_routers/{routerId}": {
+      "schema": { "$ref": "#/entities/CloudSavedRouter" },
+      "description": "User-owned saved MikroTik router profiles."
+    },
+    "/users/{userId}/pos_agents/{agentId}": {
+      "schema": { "$ref": "#/entities/CloudPosAgent" },
+      "description": "User-owned POS distributors/agents."
+    },
+    "/users/{userId}/pos_payments/{paymentId}": {
+      "schema": { "$ref": "#/entities/CloudPosPayment" },
+      "description": "User-owned POS agent payment receipts."
+    },
+    "/users/{userId}/pos_card_assignments/{assignmentId}": {
+      "schema": { "$ref": "#/entities/CloudPosCardAssignment" },
+      "description": "User-owned POS card assignments."
+    },
+    "/users/{userId}/package_pricing/{pricingId}": {
+      "schema": { "$ref": "#/entities/CloudPackagePricing" },
+      "description": "User-owned package cost/sale pricing rules."
+    },
+    "/users/{userId}/batch_history/{batchDocId}": {
+      "schema": { "$ref": "#/entities/CloudBatchHistory" },
+      "description": "User-owned voucher batch generation history."
+    },
+    "/users/{userId}/monthly_profits/{monthKey}": {
+      "schema": { "$ref": "#/entities/MonthlyProfitCloudRecord" },
+      "description": "User-owned monthly profit summaries keyed by YYYY-MM."
+    }
+  }
+}

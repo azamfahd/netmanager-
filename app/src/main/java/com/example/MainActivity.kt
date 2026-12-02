@@ -9,18 +9,35 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalContext
+import androidx.credentials.CredentialManager
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.example.data.cloud.GoogleAuthManager
+import com.example.data.cloud.LicenseUiState
+import com.example.data.cloud.authStateFlow
 import com.example.data.local.AppDatabase
 import com.example.data.model.ConnectionState
 import com.example.data.network.MikrotikRepository
+import com.example.ui.screens.AuthScreen
 import com.example.ui.screens.ConnectRouterScreen
+import com.example.ui.screens.LicenseCheckingScreen
 import com.example.ui.screens.MainScreen
+import com.example.ui.screens.SubscriptionGateScreen
 import com.example.ui.screens.WebPortalScreen
 import com.example.ui.theme.MyApplicationTheme
 import com.example.ui.viewmodel.MainViewModel
 import com.example.ui.viewmodel.MainViewModelFactory
+import com.google.firebase.Firebase
+import com.google.firebase.auth.auth
 
 class MainActivity : ComponentActivity() {
 
@@ -39,7 +56,7 @@ class MainActivity : ComponentActivity() {
                     modifier = Modifier.fillMaxSize(),
                     color = MaterialTheme.colorScheme.background
                 ) {
-                    AppNavigation(viewModel = viewModel)
+                    AppRoot(viewModel = viewModel)
                 }
             }
         }
@@ -47,13 +64,141 @@ class MainActivity : ComponentActivity() {
 }
 
 @Composable
-fun AppNavigation(viewModel: MainViewModel) {
+fun AppRoot(viewModel: MainViewModel) {
+    val context = LocalContext.current
+    val scope = rememberCoroutineScope()
+    val credentialManager = remember(context) { CredentialManager.create(context) }
+    val auth = remember { Firebase.auth }
+    val currentUser by auth.authStateFlow().collectAsStateWithLifecycle(initialValue = auth.currentUser)
+    val isGuestTrialMode by viewModel.isGuestTrialMode.collectAsStateWithLifecycle()
+
+    LaunchedEffect(Unit) {
+        if (auth.currentUser == null && !isGuestTrialMode) {
+            GoogleAuthManager.attemptAutoSignIn(
+                context = context,
+                credentialManager = credentialManager,
+                scope = scope,
+                onAuthSuccess = {},
+                onUnauthenticated = {}
+            )
+        }
+    }
+
+    val user = currentUser
+    val performSignOut: () -> Unit = {
+        GoogleAuthManager.signOut(
+            credentialManager = credentialManager,
+            scope = scope,
+            onBeforeSignOut = { viewModel.unbindCloudUser() },
+            onSignOutComplete = {}
+        )
+    }
+
+    if (user == null) {
+        if (isGuestTrialMode) {
+            LaunchedEffect(Unit) {
+                viewModel.startGuestTrial()
+            }
+            val licenseState by viewModel.licenseUiState.collectAsStateWithLifecycle()
+            when (licenseState) {
+                is LicenseUiState.Checking -> {
+                    LicenseCheckingScreen(
+                        email = "",
+                        onSignOut = { viewModel.exitGuestTrialMode() }
+                    )
+                }
+
+                is LicenseUiState.Locked,
+                is LicenseUiState.Error -> {
+                    SubscriptionGateScreen(
+                        userEmail = "",
+                        userName = "مستخدم تجريبي",
+                        licenseUiState = licenseState,
+                        onRefreshStatus = { viewModel.refreshLicenseStatus() },
+                        onSubmitRequest = { plan, phone, note ->
+                            viewModel.submitActivationRequest(plan, phone, note)
+                        },
+                        onSignOut = { viewModel.exitGuestTrialMode() }
+                    )
+                }
+
+                is LicenseUiState.AdminBypass,
+                is LicenseUiState.TrialActive,
+                is LicenseUiState.SubscriptionActive -> {
+                    AppNavigation(
+                        viewModel = viewModel,
+                        onSignOut = { viewModel.exitGuestTrialMode() }
+                    )
+                }
+            }
+        } else {
+            val guestSummary = remember { viewModel.getGuestTrialSummary() }
+            AuthScreen(
+                onAuthSuccess = {},
+                onStartGuestTrial = { viewModel.startGuestTrial() },
+                guestTrialSummary = guestSummary,
+                onStageActivationDraft = { draft -> viewModel.stagePendingActivationDraft(draft) }
+            )
+        }
+    } else {
+        key(user.uid) {
+            LaunchedEffect(user.uid) {
+                viewModel.bindCloudUser(
+                    uid = user.uid,
+                    email = user.email.orEmpty(),
+                    displayName = user.displayName.orEmpty()
+                )
+            }
+            val licenseState by viewModel.licenseUiState.collectAsStateWithLifecycle()
+            when (licenseState) {
+                is LicenseUiState.Checking -> {
+                    LicenseCheckingScreen(
+                        email = user.email.orEmpty(),
+                        onSignOut = performSignOut
+                    )
+                }
+
+                is LicenseUiState.Locked,
+                is LicenseUiState.Error -> {
+                    SubscriptionGateScreen(
+                        userEmail = user.email.orEmpty(),
+                        userName = user.displayName.orEmpty(),
+                        licenseUiState = licenseState,
+                        onRefreshStatus = { viewModel.refreshLicenseStatus() },
+                        onSubmitRequest = { plan, phone, note ->
+                            viewModel.submitActivationRequest(plan, phone, note)
+                        },
+                        onSignOut = performSignOut
+                    )
+                }
+
+                is LicenseUiState.AdminBypass,
+                is LicenseUiState.TrialActive,
+                is LicenseUiState.SubscriptionActive -> {
+                    AppNavigation(
+                        viewModel = viewModel,
+                        onSignOut = performSignOut
+                    )
+                }
+            }
+        }
+    }
+}
+
+@Composable
+fun AppNavigation(
+    viewModel: MainViewModel,
+    onSignOut: () -> Unit = {}
+) {
     val connectionState by viewModel.connectionState.collectAsStateWithLifecycle()
     val platformBridgeUiState by viewModel.platformBridgeUiState.collectAsStateWithLifecycle()
 
     when (val state = connectionState) {
         is ConnectionState.Connected -> {
-            MainScreen(viewModel = viewModel)
+            MainScreen(
+                viewModel = viewModel,
+                onSignOut = onSignOut
+            )
         }
         is ConnectionState.WebPortal -> {
             WebPortalScreen(
@@ -95,7 +240,10 @@ fun AppNavigation(viewModel: MainViewModel) {
             )
         }
         else -> {
-            ConnectRouterScreen(viewModel = viewModel)
+            ConnectRouterScreen(
+                viewModel = viewModel,
+                onSignOut = onSignOut
+            )
         }
     }
 }
