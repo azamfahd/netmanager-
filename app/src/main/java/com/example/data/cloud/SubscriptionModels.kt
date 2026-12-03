@@ -8,9 +8,15 @@ import com.google.firebase.firestore.ServerTimestamp
 import java.util.Locale
 
 const val OWNER_ADMIN_EMAIL = "azamfahd25@gmail.com"
+const val OWNER_ADMIN_UID = "ThZn6i0AOgeOhulCdFArlFiXhko2"
 const val DEFAULT_TRIAL_DAYS = 3
 const val MILLIS_PER_DAY = 86_400_000L
 const val GUEST_TRIAL_USER_ID = "__guest_local_trial__"
+
+fun isOwnerAdmin(uid: String?, email: String?): Boolean {
+    if (uid?.trim() == OWNER_ADMIN_UID) return true
+    return isOwnerAdminEmail(email)
+}
 
 fun isOwnerAdminEmail(email: String?): Boolean {
     return email?.trim()?.equals(OWNER_ADMIN_EMAIL, ignoreCase = true) == true

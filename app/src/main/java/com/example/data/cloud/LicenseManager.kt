@@ -70,7 +70,7 @@ class LicenseManager(
         activeEmail = email.trim()
         activeDisplayName = displayName.trim()
 
-        val ownerAdmin = isOwnerAdminEmail(activeEmail)
+        val ownerAdmin = isOwnerAdmin(uid, activeEmail)
         _isOwnerAdmin.value = ownerAdmin
 
         val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
@@ -78,10 +78,12 @@ class LicenseManager(
 
         if (ownerAdmin) {
             stagedActivationDraft = null
+            val effectiveEmail = if (activeEmail.isBlank()) OWNER_ADMIN_EMAIL else activeEmail
+            activeEmail = effectiveEmail
             _licenseUiState.value = LicenseUiState.AdminBypass(
                 uid = uid,
-                email = activeEmail,
-                displayName = activeDisplayName
+                email = effectiveEmail,
+                displayName = activeDisplayName.ifBlank { "مالك النظام" }
             )
             attachAdminListener(scope)
             return
@@ -260,8 +262,9 @@ class LicenseManager(
             _licenseUiState.value = evaluateLicenseState(rec, nowMs)
             return Result.success(Unit)
         }
-        if (isOwnerAdminEmail(activeEmail)) {
-            _licenseUiState.value = LicenseUiState.AdminBypass(uid, activeEmail, activeDisplayName)
+        if (isOwnerAdmin(uid, activeEmail)) {
+            val effectiveEmail = if (activeEmail.isBlank()) OWNER_ADMIN_EMAIL else activeEmail
+            _licenseUiState.value = LicenseUiState.AdminBypass(uid, effectiveEmail, activeDisplayName)
             return Result.success(Unit)
         }
         val res = repo.ensureTrialInitializedOrRefreshHeartbeat(uid, activeEmail, activeDisplayName)

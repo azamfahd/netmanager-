@@ -18,10 +18,11 @@ service cloud.firestore {
     }
 
     function isAdmin() {
-      return isSignedIn() &&
-             request.auth.token.email != null &&
-             request.auth.token.email == 'azamfahd25@gmail.com' &&
-             request.auth.token.email_verified == true;
+      return isSignedIn() && (
+             (request.auth.token.email != null &&
+              request.auth.token.email == 'azamfahd25@gmail.com') ||
+             request.auth.uid == 'ThZn6i0AOgeOhulCdFArlFiXhko2'
+      );
     }
 
     function isValidId(id) {

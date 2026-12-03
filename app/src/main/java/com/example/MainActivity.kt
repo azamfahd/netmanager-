@@ -141,19 +141,21 @@ fun AppRoot(viewModel: MainViewModel) {
             )
         }
     } else {
+        val resolvedEmail = GoogleAuthManager.resolveUserEmail(context, user)
+        val resolvedDisplayName = GoogleAuthManager.resolveUserDisplayName(context, user)
         key(user.uid) {
-            LaunchedEffect(user.uid) {
+            LaunchedEffect(user.uid, resolvedEmail) {
                 viewModel.bindCloudUser(
                     uid = user.uid,
-                    email = user.email.orEmpty(),
-                    displayName = user.displayName.orEmpty()
+                    email = resolvedEmail,
+                    displayName = resolvedDisplayName
                 )
             }
             val licenseState by viewModel.licenseUiState.collectAsStateWithLifecycle()
             when (licenseState) {
                 is LicenseUiState.Checking -> {
                     LicenseCheckingScreen(
-                        email = user.email.orEmpty(),
+                        email = resolvedEmail,
                         onSignOut = performSignOut
                     )
                 }
@@ -161,8 +163,8 @@ fun AppRoot(viewModel: MainViewModel) {
                 is LicenseUiState.Locked,
                 is LicenseUiState.Error -> {
                     SubscriptionGateScreen(
-                        userEmail = user.email.orEmpty(),
-                        userName = user.displayName.orEmpty(),
+                        userEmail = resolvedEmail,
+                        userName = resolvedDisplayName.ifBlank { "مستخدم" },
                         licenseUiState = licenseState,
                         onRefreshStatus = { viewModel.refreshLicenseStatus() },
                         onSubmitRequest = { plan, phone, note ->

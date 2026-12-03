@@ -53,6 +53,48 @@ object GoogleAuthManager {
         return resolveWebClientId(context) != null
     }
 
+    fun saveLastKnownGoogleAccount(context: Context, email: String, displayName: String) {
+        val prefs = context.applicationContext.getSharedPreferences("netmanager_google_auth", Context.MODE_PRIVATE)
+        prefs.edit().apply {
+            if (email.isNotBlank()) putString("last_email", email.trim())
+            if (displayName.isNotBlank()) putString("last_display_name", displayName.trim())
+            apply()
+        }
+    }
+
+    fun getLastKnownGoogleEmail(context: Context): String {
+        val prefs = context.applicationContext.getSharedPreferences("netmanager_google_auth", Context.MODE_PRIVATE)
+        return prefs.getString("last_email", "") ?: ""
+    }
+
+    fun getLastKnownGoogleDisplayName(context: Context): String {
+        val prefs = context.applicationContext.getSharedPreferences("netmanager_google_auth", Context.MODE_PRIVATE)
+        return prefs.getString("last_display_name", "") ?: ""
+    }
+
+    fun resolveUserEmail(context: Context, user: FirebaseUser?): String {
+        if (user == null) return ""
+        val direct = user.email?.trim()
+        if (!direct.isNullOrBlank()) return direct
+        val fromProvider = user.providerData.firstNotNullOfOrNull { it.email?.trim()?.takeIf { e -> e.isNotBlank() } }
+        if (!fromProvider.isNullOrBlank()) return fromProvider
+        val cached = getLastKnownGoogleEmail(context).trim()
+        if (cached.isNotBlank()) return cached
+        if (user.uid == OWNER_ADMIN_UID) return OWNER_ADMIN_EMAIL
+        return ""
+    }
+
+    fun resolveUserDisplayName(context: Context, user: FirebaseUser?): String {
+        if (user == null) return ""
+        val direct = user.displayName?.trim()
+        if (!direct.isNullOrBlank()) return direct
+        val fromProvider = user.providerData.firstNotNullOfOrNull { it.displayName?.trim()?.takeIf { d -> d.isNotBlank() } }
+        if (!fromProvider.isNullOrBlank()) return fromProvider
+        val cached = getLastKnownGoogleDisplayName(context).trim()
+        if (cached.isNotBlank()) return cached
+        return ""
+    }
+
     fun attemptAutoSignIn(
         context: Context,
         credentialManager: CredentialManager,
@@ -82,7 +124,11 @@ object GoogleAuthManager {
             try {
                 val cred = credentialManager.getCredential(context, request).credential
                 if (cred is CustomCredential && cred.type == TYPE_GOOGLE_ID_TOKEN_CREDENTIAL) {
-                    val token = GoogleIdTokenCredential.createFrom(cred.data).idToken
+                    val googleCred = GoogleIdTokenCredential.createFrom(cred.data)
+                    val token = googleCred.idToken
+                    val googleEmail = googleCred.id.trim()
+                    val googleDisplayName = (googleCred.displayName ?: "").trim()
+                    saveLastKnownGoogleAccount(context, googleEmail, googleDisplayName)
                     Firebase.auth.signInWithCredential(
                         GoogleAuthProvider.getCredential(token, null)
                     ).awaitFirestore()
@@ -126,7 +172,11 @@ object GoogleAuthManager {
                 }
                 val cred = credentialManager.getCredential(activity, request).credential
                 if (cred is CustomCredential && cred.type == TYPE_GOOGLE_ID_TOKEN_CREDENTIAL) {
-                    val token = GoogleIdTokenCredential.createFrom(cred.data).idToken
+                    val googleCred = GoogleIdTokenCredential.createFrom(cred.data)
+                    val token = googleCred.idToken
+                    val googleEmail = googleCred.id.trim()
+                    val googleDisplayName = (googleCred.displayName ?: "").trim()
+                    saveLastKnownGoogleAccount(activity, googleEmail, googleDisplayName)
                     Firebase.auth.signInWithCredential(
                         GoogleAuthProvider.getCredential(token, null)
                     ).awaitFirestore()

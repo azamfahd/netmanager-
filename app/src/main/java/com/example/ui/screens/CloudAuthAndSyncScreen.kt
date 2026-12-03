@@ -127,6 +127,7 @@ fun AuthScreen(
             },
             onAuthCancelled = {
                 isLoading = false
+                errorMessage = "إذا اخترت حسابك ولم يتم إكمال الدخول، فالسبب هو عدم إضافة بصمة SHA-1 الخاصة بنسخة التطبيق في Firebase Console."
             }
         )
     }

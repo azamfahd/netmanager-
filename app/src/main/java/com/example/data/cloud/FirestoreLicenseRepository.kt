@@ -83,7 +83,7 @@ class FirestoreLicenseRepository(
     fun observeAllSubscriptionsForAdmin(): Flow<List<CloudSubscriptionRecord>> = flow {
         val currentUser = auth.currentUser
             ?: throw IllegalStateException("Admin must be signed in.")
-        check(isOwnerAdminEmail(currentUser.email)) { "Only the verified owner account can list subscriptions." }
+        check(isOwnerAdmin(currentUser.uid, currentUser.email)) { "Only the verified owner account can list subscriptions." }
         val colRef = db.collection("subscriptions")
         emitAll(
             colRef.snapshots()
@@ -130,40 +130,54 @@ class FirestoreLicenseRepository(
             val currentUid = requireUserId()
             check(currentUid == uid) { "Auth UID mismatch during license check." }
 
-            val cleanEmail = email.trim().take(200)
-            val cleanName = displayName.trim().ifBlank { cleanEmail.substringBefore("@").ifBlank { "مستخدم" } }.take(120)
+            val isOwner = isOwnerAdmin(uid, email)
+            val cleanEmail = if (isOwner && email.trim().isBlank()) OWNER_ADMIN_EMAIL else email.trim().take(200)
+            val cleanName = displayName.trim().ifBlank {
+                if (isOwner) "عزام فهد (المالك)" else cleanEmail.substringBefore("@").ifBlank { "مستخدم" }
+            }.take(120)
 
             val snap = docRef.get().awaitFirestore()
             if (!snap.exists()) {
+                val initialStatus = if (isOwner) LicenseStatus.ACTIVE.name else LicenseStatus.TRIAL.name
+                val initialReqStatus = if (isOwner) ActivationRequestStatus.APPROVED.name else ActivationRequestStatus.NONE.name
                 val createPayload = mapOf(
                     "userId" to uid,
                     "email" to cleanEmail,
                     "displayName" to cleanName,
-                    "licenseStatus" to LicenseStatus.TRIAL.name,
+                    "licenseStatus" to initialStatus,
                     "trialStartedAt" to FieldValue.serverTimestamp(),
                     "trialDays" to DEFAULT_TRIAL_DAYS.toLong(),
-                    "approvedPlanDays" to 0L,
-                    "approvedPlanLabel" to "",
-                    "requestStatus" to ActivationRequestStatus.NONE.name,
+                    "approvedPlanDays" to if (isOwner) 3650L else 0L,
+                    "approvedPlanLabel" to if (isOwner) "مالك النظام" else "",
+                    "requestStatus" to initialReqStatus,
                     "requestedPlanKey" to "",
                     "requestedDays" to 0L,
                     "requestedPlanLabel" to "",
                     "contactPhone" to "",
                     "requestNote" to "",
-                    "adminNote" to "",
-                    "approvedByEmail" to "",
+                    "adminNote" to if (isOwner) "حساب المالك المستثنى" else "",
+                    "approvedByEmail" to if (isOwner) OWNER_ADMIN_EMAIL else "",
                     "createdAt" to FieldValue.serverTimestamp(),
                     "updatedAt" to FieldValue.serverTimestamp()
                 )
                 docRef.set(createPayload).awaitFirestore()
             } else {
-                docRef.update(
-                    mapOf(
-                        "email" to cleanEmail,
-                        "displayName" to cleanName,
-                        "updatedAt" to FieldValue.serverTimestamp()
-                    )
-                ).awaitFirestore()
+                val updateFields = mutableMapOf<String, Any>(
+                    "updatedAt" to FieldValue.serverTimestamp()
+                )
+                if (cleanEmail.isNotBlank()) {
+                    updateFields["email"] = cleanEmail
+                }
+                if (cleanName.isNotBlank()) {
+                    updateFields["displayName"] = cleanName
+                }
+                if (isOwner) {
+                    updateFields["email"] = OWNER_ADMIN_EMAIL
+                    updateFields["licenseStatus"] = LicenseStatus.ACTIVE.name
+                    updateFields["requestStatus"] = ActivationRequestStatus.APPROVED.name
+                    updateFields["approvedPlanLabel"] = "مالك النظام"
+                }
+                docRef.update(updateFields).awaitFirestore()
             }
 
             val refreshed = docRef.get().awaitFirestore()
@@ -258,8 +272,8 @@ class FirestoreLicenseRepository(
         val docRef = subscriptionDoc(targetUid)
         val path = docRef.path
         return try {
-            val adminEmail = auth.currentUser?.email?.trim().orEmpty()
-            check(isOwnerAdminEmail(adminEmail)) { "Only the verified owner admin can approve subscriptions." }
+            val adminEmail = auth.currentUser?.email?.trim().takeIf { !it.isNullOrBlank() } ?: OWNER_ADMIN_EMAIL
+            check(isOwnerAdmin(auth.currentUser?.uid, adminEmail)) { "Only the verified owner admin can approve subscriptions." }
             val boundedDays = durationDays.coerceIn(1, 3650)
             val cleanLabel = planLabel.trim().ifBlank { "$boundedDays يوم" }.take(80)
             val cleanAdminNote = adminNote.trim().take(500)
@@ -316,8 +330,8 @@ class FirestoreLicenseRepository(
         val docRef = subscriptionDoc(targetUid)
         val path = docRef.path
         return try {
-            val adminEmail = auth.currentUser?.email?.trim().orEmpty()
-            check(isOwnerAdminEmail(adminEmail)) { "Only the verified owner admin can reject requests." }
+            val adminEmail = auth.currentUser?.email?.trim().takeIf { !it.isNullOrBlank() } ?: OWNER_ADMIN_EMAIL
+            check(isOwnerAdmin(auth.currentUser?.uid, adminEmail)) { "Only the verified owner admin can reject requests." }
             val updatePayload = mapOf(
                 "requestStatus" to ActivationRequestStatus.REJECTED.name,
                 "adminNote" to adminNote.trim().ifBlank { "لم يتم قبول الطلب حالياً، يرجى التواصل مع الإدارة." }.take(500),
@@ -342,8 +356,8 @@ class FirestoreLicenseRepository(
         val docRef = subscriptionDoc(targetUid)
         val path = docRef.path
         return try {
-            val adminEmail = auth.currentUser?.email?.trim().orEmpty()
-            check(isOwnerAdminEmail(adminEmail)) { "Only the verified owner admin can suspend or restore accounts." }
+            val adminEmail = auth.currentUser?.email?.trim().takeIf { !it.isNullOrBlank() } ?: OWNER_ADMIN_EMAIL
+            check(isOwnerAdmin(auth.currentUser?.uid, adminEmail)) { "Only the verified owner admin can suspend or restore accounts." }
             docRef.update(mapOf("updatedAt" to FieldValue.serverTimestamp())).awaitFirestore()
             val snap = docRef.get().awaitFirestore()
             val record = snap.toObject(
@@ -389,8 +403,8 @@ class FirestoreLicenseRepository(
         val docRef = subscriptionDoc(targetUid)
         val path = docRef.path
         return try {
-            val adminEmail = auth.currentUser?.email?.trim().orEmpty()
-            check(isOwnerAdminEmail(adminEmail)) { "Only the verified owner admin can grant trials." }
+            val adminEmail = auth.currentUser?.email?.trim().takeIf { !it.isNullOrBlank() } ?: OWNER_ADMIN_EMAIL
+            check(isOwnerAdmin(auth.currentUser?.uid, adminEmail)) { "Only the verified owner admin can grant trials." }
             val bounded = trialDays.coerceIn(1, 365)
             val updatePayload = mapOf(
                 "licenseStatus" to LicenseStatus.TRIAL.name,

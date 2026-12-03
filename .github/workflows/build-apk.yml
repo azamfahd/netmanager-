@@ -105,6 +105,11 @@ jobs:
           chmod 600 "$KEYSTORE_FILE"
           echo "KEYSTORE_PATH=$KEYSTORE_FILE" >> "$GITHUB_ENV"
 
+          echo "=========================================================="
+          echo "🔑 RELEASE KEYSTORE FINGERPRINTS (Add to Firebase Console):"
+          keytool -list -v -keystore "$KEYSTORE_FILE" -alias upload -storepass "${{ secrets.RELEASE_KEYSTORE_PASSWORD }}" | grep -E "SHA1:|SHA256:" || true
+          echo "=========================================================="
+
       - name: Build Release APK
         env:
           STORE_PASSWORD: ${{ secrets.RELEASE_KEYSTORE_PASSWORD }}
@@ -123,6 +128,10 @@ jobs:
           if [ -n "$APK_PATH" ] && [ -f "$APK_PATH" ]; then
             cp "$APK_PATH" output/NetManager-Mikrotik-Manager.apk
             echo "APK ready at output/NetManager-Mikrotik-Manager.apk"
+            echo "=========================================================="
+            echo "📦 SIGNED RELEASE APK FINGERPRINTS:"
+            keytool -printcert -jarfile "$APK_PATH" | grep -E "SHA1:|SHA256:" || true
+            echo "=========================================================="
           else
             echo "Error: APK file not found!"
             find app/build/outputs -type f || true
