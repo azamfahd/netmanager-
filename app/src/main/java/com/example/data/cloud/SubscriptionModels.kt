@@ -136,7 +136,9 @@ data class CloudSubscriptionRecord(
 enum class ExpirationReason {
     TRIAL_ENDED,
     SUBSCRIPTION_ENDED,
-    ACCOUNT_SUSPENDED
+    ACCOUNT_SUSPENDED,
+    PARENT_SUBSCRIPTION_ENDED,
+    MEMBER_SUSPENDED
 }
 
 sealed interface LicenseUiState {
@@ -163,11 +165,18 @@ sealed interface LicenseUiState {
         val serverNowMs: Long
     ) : LicenseUiState
 
+    data class WorkspaceMemberActive(
+        val scope: WorkspaceSessionScope,
+        val remainingMs: Long,
+        val serverNowMs: Long
+    ) : LicenseUiState
+
     data class Locked(
         val record: CloudSubscriptionRecord?,
         val reason: ExpirationReason,
         val expiredAtMs: Long?,
-        val isGuestMode: Boolean = false
+        val isGuestMode: Boolean = false,
+        val blockedWorkspaceName: String? = null
     ) : LicenseUiState
 
     data class Error(

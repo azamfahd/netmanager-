@@ -89,6 +89,7 @@ fun AuthScreen(
     onStartGuestTrial: () -> Unit = {},
     guestTrialSummary: GuestTrialSummary? = null,
     onStageActivationDraft: (PendingActivationDraft?) -> Unit = {},
+    onStageInviteCode: (String) -> Unit = {},
     modifier: Modifier = Modifier
 ) {
     val context = LocalContext.current
@@ -100,6 +101,8 @@ fun AuthScreen(
     var contactPhone by remember { mutableStateOf("") }
     var requestNote by remember { mutableStateOf("") }
     var stagedDraft by remember { mutableStateOf<PendingActivationDraft?>(null) }
+    var showInviteCodeCard by remember { mutableStateOf(false) }
+    var inviteCodeInput by remember { mutableStateOf("") }
 
     var isLoading by remember { mutableStateOf(false) }
     var errorMessage by remember { mutableStateOf<String?>(null) }
@@ -401,6 +404,7 @@ fun AuthScreen(
                             TextButton(
                                 onClick = {
                                     onStageActivationDraft(null)
+                                    onStageInviteCode(inviteCodeInput.trim())
                                     launchGoogleContinue()
                                 },
                                 enabled = !isLoading,
@@ -413,9 +417,76 @@ fun AuthScreen(
                                 )
                                 Spacer(modifier = Modifier.width(6.dp))
                                 Text(
-                                    text = if (isLoading) "جاري المتابعة..." else "لديك حساب مفعّل أو حساب المالك؟ تسجيل الدخول",
+                                    text = if (isLoading) "جاري المتابعة..." else "لديك حساب مفعّل أو دعوة موظف/موزع؟ دخول Google",
                                     fontWeight = FontWeight.SemiBold
                                 )
+                            }
+
+                            Card(
+                                modifier = Modifier.fillMaxWidth(),
+                                shape = RoundedCornerShape(14.dp),
+                                colors = CardDefaults.cardColors(
+                                    containerColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.4f)
+                                ),
+                                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant)
+                            ) {
+                                Column(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .padding(12.dp),
+                                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                                ) {
+                                    Row(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .clickable { showInviteCodeCard = !showInviteCodeCard },
+                                        horizontalArrangement = Arrangement.SpaceBetween,
+                                        verticalAlignment = Alignment.CenterVertically
+                                    ) {
+                                        Text(
+                                            text = "انضمام لفريق شبكة عبر كود الدعوة (اختياري)",
+                                            style = MaterialTheme.typography.labelLarge,
+                                            fontWeight = FontWeight.Bold,
+                                            color = MaterialTheme.colorScheme.primary
+                                        )
+                                        Text(
+                                            text = if (showInviteCodeCard) "إخفاء" else "إدخال كود",
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = MaterialTheme.colorScheme.primary
+                                        )
+                                    }
+                                    if (showInviteCodeCard) {
+                                        OutlinedTextField(
+                                            value = inviteCodeInput,
+                                            onValueChange = { inviteCodeInput = it.uppercase(Locale.US).take(24) },
+                                            label = { Text("كود الدعوة (مثال: NM-ABCD)") },
+                                            singleLine = true,
+                                            shape = RoundedCornerShape(10.dp),
+                                            modifier = Modifier
+                                                .fillMaxWidth()
+                                                .testTag("auth_invite_code_input")
+                                        )
+                                        Button(
+                                            onClick = {
+                                                onStageActivationDraft(null)
+                                                onStageInviteCode(inviteCodeInput.trim())
+                                                launchGoogleContinue()
+                                            },
+                                            enabled = !isLoading,
+                                            shape = RoundedCornerShape(12.dp),
+                                            modifier = Modifier
+                                                .fillMaxWidth()
+                                                .height(46.dp)
+                                                .testTag("auth_join_with_invite_btn")
+                                        ) {
+                                            Text(
+                                                text = if (isLoading) "جاري الدخول..." else "متابعة بحساب Google والانضمام للشبكة",
+                                                fontWeight = FontWeight.Bold,
+                                                fontSize = 13.sp
+                                            )
+                                        }
+                                    }
+                                }
                             }
                         }
                     } else {
@@ -778,6 +849,37 @@ fun CloudSyncStatusDialog(
                                         Text("طلب تمديد / تجديد")
                                     }
                                 }
+                            }
+                        }
+                    }
+                    is com.example.data.cloud.LicenseUiState.WorkspaceMemberActive -> {
+                        val ws = licenseUiState.scope
+                        Surface(
+                            shape = RoundedCornerShape(10.dp),
+                            color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.55f),
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Column(
+                                modifier = Modifier.padding(10.dp),
+                                verticalArrangement = Arrangement.spacedBy(4.dp)
+                            ) {
+                                Text(
+                                    text = "عضو فريق في: ${ws.workspaceName.ifBlank { "مساحة عمل" }}",
+                                    style = MaterialTheme.typography.labelMedium,
+                                    fontWeight = FontWeight.Bold,
+                                    color = MaterialTheme.colorScheme.primary
+                                )
+                                Text(
+                                    text = "الدور: ${ws.roleTemplate.titleAr} • المالك: ${ws.ownerEmail}",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                                Text(
+                                    text = "صلاحية اشتراك الشبكة متبقية: ${formatRemainingDurationAr(licenseUiState.remainingMs)}",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = StatusActiveGreen,
+                                    fontWeight = FontWeight.SemiBold
+                                )
                             }
                         }
                     }

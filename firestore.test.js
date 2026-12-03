@@ -514,3 +514,419 @@ test("Subscriptions: user 3-day trial init, request submission, anti-tamper guar
     })
   );
 });
+
+test("Saved routers platform fields & router_inventories CRUD, validation, and cross-user isolation", async () => {
+  const unauthDb = testEnv.unauthenticatedContext().firestore();
+  const aliceDb = testEnv.authenticatedContext(ALICE_UID).firestore();
+  const bobDb = testEnv.authenticatedContext(BOB_UID).firestore();
+  const created = new Date(Date.now() - 10000);
+  const updated = new Date(Date.now() - 1000);
+
+  // Extended saved_routers with platformMode & endpoints
+  const platformRouterRef = aliceDb.collection("users").doc(ALICE_UID).collection("saved_routers").doc("r_panel_aplus_net");
+  await assertSucceeds(
+    platformRouterRef.set({
+      userId: ALICE_UID,
+      localId: 2,
+      name: "منصة الشبكة",
+      ipAddress: "panel.aplus.net",
+      port: 443,
+      username: "owner",
+      useHttps: true,
+      lastConnectedTime: 1700000010000,
+      connectionKind: "SESSION_EXTRACTED",
+      platformBaseUrl: "https://panel.aplus.net/dashboard",
+      platformEndpointsJson: "{\"cards\":\"https://panel.aplus.net/api/cards\"}",
+      platformMode: true,
+      inventorySyncedAt: 1700000010000,
+      createdAt: created,
+      updatedAt: created,
+    })
+  );
+
+  // Invalid connectionKind rejected
+  await assertFails(
+    aliceDb.collection("users").doc(ALICE_UID).collection("saved_routers").doc("r_bad").set({
+      userId: ALICE_UID,
+      localId: 3,
+      name: "Bad",
+      ipAddress: "10.0.0.1",
+      port: 80,
+      username: "admin",
+      useHttps: false,
+      lastConnectedTime: 1000,
+      connectionKind: "HACKED_MODE",
+      createdAt: created,
+      updatedAt: created,
+    })
+  );
+
+  // router_inventories CRUD
+  const invRef = aliceDb.collection("users").doc(ALICE_UID).collection("router_inventories").doc("inv_panel_aplus_net");
+  await assertSucceeds(aliceDb.collection("users").doc(ALICE_UID).collection("router_inventories").get());
+  await assertSucceeds(
+    invRef.set({
+      userId: ALICE_UID,
+      routerKey: "inv_panel_aplus_net",
+      routerIp: "panel.aplus.net",
+      routerName: "منصة الشبكة",
+      connectionKind: "SESSION_EXTRACTED",
+      platformBaseUrl: "https://panel.aplus.net/dashboard",
+      platformEndpointsJson: "{\"cards\":\"https://panel.aplus.net/api/cards\"}",
+      cardsCount: 2,
+      profilesCount: 1,
+      nodesCount: 1,
+      cardsJson: "[{\"name\":\"1001\"},{\"name\":\"1002\"}]",
+      profilesJson: "[{\"name\":\"1GB\"}]",
+      nodesJson: "[{\"id\":\"n1\",\"name\":\"Tower 1\"}]",
+      serversJson: "[]",
+      resourceJson: "{}",
+      snapshotTimestamp: 1700000010000,
+      createdAt: created,
+      updatedAt: created,
+    })
+  );
+  await assertSucceeds(
+    invRef.update({
+      routerKey: "inv_panel_aplus_net",
+      routerIp: "panel.aplus.net",
+      routerName: "منصة الشبكة المحدثة",
+      connectionKind: "SESSION_EXTRACTED",
+      platformBaseUrl: "https://panel.aplus.net/dashboard",
+      platformEndpointsJson: "{\"cards\":\"https://panel.aplus.net/api/cards\"}",
+      cardsCount: 3,
+      profilesCount: 1,
+      nodesCount: 1,
+      cardsJson: "[{\"name\":\"1001\"},{\"name\":\"1002\"},{\"name\":\"1003\"}]",
+      profilesJson: "[{\"name\":\"1GB\"}]",
+      nodesJson: "[{\"id\":\"n1\",\"name\":\"Tower 1\"}]",
+      serversJson: "[]",
+      resourceJson: "{}",
+      snapshotTimestamp: 1700000020000,
+      updatedAt: updated,
+    })
+  );
+
+  // Unauthenticated & cross-user denial on router_inventories
+  await assertFails(unauthDb.collection("users").doc(ALICE_UID).collection("router_inventories").get());
+  await assertFails(bobDb.collection("users").doc(ALICE_UID).collection("router_inventories").get());
+  await assertFails(bobDb.collection("users").doc(ALICE_UID).collection("router_inventories").doc("inv_panel_aplus_net").get());
+  await assertFails(
+    bobDb.collection("users").doc(ALICE_UID).collection("router_inventories").doc("inv_panel_aplus_net").update({
+      routerName: "Hijacked",
+      updatedAt: updated,
+    })
+  );
+});
+
+test("Workspace invites, claim parity, parent license gate, cashbox settlements, quotas, shared routers, and member activity", async () => {
+  const unauthDb = testEnv.unauthenticatedContext().firestore();
+  const ownerDb = testEnv.authenticatedContext(ALICE_UID, {
+    email: "alice@example.com",
+    email_verified: true,
+  }).firestore();
+  const staffDb = testEnv.authenticatedContext(BOB_UID, {
+    email: "staff@example.com",
+    email_verified: true,
+  }).firestore();
+  const strangerDb = testEnv.authenticatedContext("charlie_999", {
+    email: "stranger@example.com",
+    email_verified: true,
+  }).firestore();
+
+  const past = new Date(Date.now() - 10000);
+  const nowMinus = new Date(Date.now() - 1000);
+  const futureExpiry = new Date(Date.now() + 30 * 24 * 60 * 60 * 1000);
+
+  // Seed active parent subscription for Alice
+  await testEnv.withSecurityRulesDisabled(async (ctx) => {
+    await ctx.firestore().collection("subscriptions").doc(ALICE_UID).set({
+      userId: ALICE_UID,
+      email: "alice@example.com",
+      displayName: "Alice Owner",
+      licenseStatus: "ACTIVE",
+      trialStartedAt: past,
+      trialDays: 3,
+      subscriptionStartedAt: past,
+      subscriptionExpiresAt: futureExpiry,
+      approvedPlanDays: 30,
+      approvedPlanLabel: "شهر واحد",
+      requestStatus: "APPROVED",
+      requestedPlanKey: "MONTH_1",
+      requestedDays: 30,
+      requestedPlanLabel: "شهر واحد",
+      contactPhone: "",
+      requestNote: "",
+      adminNote: "",
+      approvedByEmail: "azamfahd25@gmail.com",
+      createdAt: past,
+      updatedAt: past,
+    });
+  });
+
+  // Owner creates workspace invite for staff@example.com
+  const inviteId = "inv_alice_staff_1";
+  const inviteRef = ownerDb.collection("workspace_invites").doc(inviteId);
+  await assertSucceeds(
+    inviteRef.set({
+      ownerUid: ALICE_UID,
+      ownerEmail: "alice@example.com",
+      ownerDisplayName: "Alice Owner",
+      workspaceName: "شبكة النور",
+      memberEmail: "staff@example.com",
+      memberDisplayName: "الموزع بوب",
+      memberUid: "",
+      inviteCode: "NM-4821",
+      roleTemplate: "DISTRIBUTOR",
+      permissions: ["VIEW_CARDS", "SELL_CARDS", "PRINT_CARDS"],
+      allowedRouterKeys: ["r_192_168_88_1"],
+      creditLimit: 500.0,
+      creditLimitEnforced: true,
+      discountPercent: 10.0,
+      status: "INVITED",
+      parentLicenseStatus: "ACTIVE",
+      parentExpiresAtMs: futureExpiry.getTime(),
+      createdAt: past,
+      updatedAt: past,
+    })
+  );
+
+  // Unauthenticated & stranger cannot list or read Alice's invite
+  await assertFails(unauthDb.collection("workspace_invites").get());
+  await assertFails(strangerDb.collection("workspace_invites").where("memberEmail", "==", "staff@example.com").get());
+  await assertFails(strangerDb.collection("workspace_invites").doc(inviteId).get());
+
+  // Staff can list only their own email-matching invites
+  await assertSucceeds(
+    staffDb.collection("workspace_invites").where("memberEmail", "==", "staff@example.com").get()
+  );
+
+  // Staff CANNOT escalate permissions or creditLimit while claiming membership
+  const memberRef = staffDb.collection("workspaces").doc(ALICE_UID).collection("members").doc(BOB_UID);
+  await assertFails(
+    memberRef.set({
+      ownerUid: ALICE_UID,
+      memberUid: BOB_UID,
+      inviteId,
+      memberEmail: "staff@example.com",
+      memberDisplayName: "الموزع بوب",
+      workspaceName: "شبكة النور",
+      roleTemplate: "SUPERVISOR", // Escalation!
+      permissions: ["VIEW_CARDS", "SELL_CARDS", "PRINT_CARDS", "VIEW_FINANCE"],
+      allowedRouterKeys: ["*"],
+      creditLimit: 999999.0, // Tampered limit!
+      creditLimitEnforced: false,
+      discountPercent: 10.0,
+      totalAssignedAmount: 0.0,
+      totalSoldAmount: 0.0,
+      totalSettledAmount: 0.0,
+      assignedCardsCount: 0,
+      soldCardsCount: 0,
+      status: "ACTIVE",
+      parentLicenseStatus: "ACTIVE",
+      parentExpiresAtMs: futureExpiry.getTime(),
+      createdAt: nowMinus,
+      updatedAt: nowMinus,
+    })
+  );
+
+  // Valid invite claim matching invite parity succeeds (performed by invited staff user)
+  await assertSucceeds(
+    staffDb.collection("workspace_invites").doc(inviteId).update({
+      memberUid: BOB_UID,
+      memberDisplayName: "الموزع بوب",
+      status: "ACTIVE",
+      claimedAt: nowMinus,
+      updatedAt: nowMinus,
+    })
+  );
+  await assertSucceeds(
+    memberRef.set({
+      ownerUid: ALICE_UID,
+      memberUid: BOB_UID,
+      inviteId,
+      memberEmail: "staff@example.com",
+      memberDisplayName: "الموزع بوب",
+      workspaceName: "شبكة النور",
+      roleTemplate: "DISTRIBUTOR",
+      permissions: ["VIEW_CARDS", "SELL_CARDS", "PRINT_CARDS"],
+      allowedRouterKeys: ["r_192_168_88_1"],
+      creditLimit: 500.0,
+      creditLimitEnforced: true,
+      discountPercent: 10.0,
+      totalAssignedAmount: 0.0,
+      totalSoldAmount: 0.0,
+      totalSettledAmount: 0.0,
+      assignedCardsCount: 0,
+      soldCardsCount: 0,
+      status: "ACTIVE",
+      parentLicenseStatus: "ACTIVE",
+      parentExpiresAtMs: futureExpiry.getTime(),
+      createdAt: nowMinus,
+      updatedAt: nowMinus,
+    })
+  );
+  await assertSucceeds(
+    staffDb.collection("member_bindings").doc(BOB_UID).set({
+      memberUid: BOB_UID,
+      ownerUid: ALICE_UID,
+      inviteId,
+      workspaceName: "شبكة النور",
+      roleTemplate: "DISTRIBUTOR",
+      status: "ACTIVE",
+      createdAt: nowMinus,
+      updatedAt: nowMinus,
+    })
+  );
+
+  // Owner assigns quota card + shares allowed router & inventory
+  const quotaRef = ownerDb.collection("workspaces").doc(ALICE_UID).collection("assigned_quotas").doc("q_card_1001");
+  await assertSucceeds(
+    quotaRef.set({
+      ownerUid: ALICE_UID,
+      memberUid: BOB_UID,
+      memberEmail: "staff@example.com",
+      memberName: "الموزع بوب",
+      routerKey: "r_192_168_88_1",
+      routerIp: "192.168.88.1",
+      cardName: "1001",
+      cardPassword: "pass",
+      profileName: "1GB",
+      batchId: "batch_1",
+      priceAmount: 100.0,
+      discountPercent: 10.0,
+      sold: false,
+      soldAt: 0,
+      assignedAt: 1700000000000,
+      createdAt: past,
+      updatedAt: past,
+    })
+  );
+  await assertSucceeds(
+    ownerDb.collection("workspaces").doc(ALICE_UID).collection("shared_routers").doc("r_192_168_88_1").set({
+      ownerUid: ALICE_UID,
+      routerKey: "r_192_168_88_1",
+      name: "Core MikroTik",
+      ipAddress: "192.168.88.1",
+      port: 8728,
+      username: "admin",
+      password: "secret",
+      useHttps: false,
+      connectionKind: "AUTO_MIKROTIK",
+      platformBaseUrl: "",
+      platformEndpointsJson: "",
+      platformMode: false,
+      allowedMemberUids: [ALICE_UID, BOB_UID],
+      lastSyncedAt: 1700000000000,
+      createdAt: past,
+      updatedAt: past,
+    })
+  );
+
+  // Staff can query own quotas & allowed shared routers; stranger is denied
+  await assertSucceeds(
+    staffDb.collection("workspaces").doc(ALICE_UID).collection("assigned_quotas").where("memberUid", "==", BOB_UID).get()
+  );
+  await assertSucceeds(
+    staffDb.collection("workspaces").doc(ALICE_UID).collection("shared_routers").where("allowedMemberUids", "array-contains", BOB_UID).get()
+  );
+  await assertFails(
+    strangerDb.collection("workspaces").doc(ALICE_UID).collection("shared_routers").where("allowedMemberUids", "array-contains", "charlie_999").get()
+  );
+
+  // Staff marks assigned quota card sold & increments own totalSoldAmount, CANNOT alter totalSettledAmount or creditLimit
+  await assertSucceeds(
+    staffDb.collection("workspaces").doc(ALICE_UID).collection("assigned_quotas").doc("q_card_1001").update({
+      sold: true,
+      soldAt: 1700000012000,
+      updatedAt: new Date(Date.now() - 500),
+    })
+  );
+  await assertSucceeds(
+    memberRef.update({
+      totalSoldAmount: 100.0,
+      soldCardsCount: 1,
+      updatedAt: new Date(Date.now() - 500),
+    })
+  );
+  await assertFails(
+    memberRef.update({
+      totalSettledAmount: 100.0,
+      updatedAt: new Date(Date.now() - 300),
+    })
+  );
+
+  // Staff submits PENDING settlement request -> Owner approves -> Staff cannot re-approve or tamper
+  const settleRef = staffDb.collection("workspaces").doc(ALICE_UID).collection("settlement_requests").doc("settle_1");
+  await assertSucceeds(
+    settleRef.set({
+      ownerUid: ALICE_UID,
+      memberUid: BOB_UID,
+      memberEmail: "staff@example.com",
+      memberName: "الموزع بوب",
+      amount: 90.0,
+      note: "تم التسليم نقداً",
+      status: "PENDING",
+      ownerNote: "",
+      createdAt: nowMinus,
+      updatedAt: nowMinus,
+    })
+  );
+  await assertFails(
+    staffDb.collection("workspaces").doc(ALICE_UID).collection("settlement_requests").doc("settle_1").update({
+      status: "APPROVED",
+      updatedAt: new Date(Date.now() - 200),
+    })
+  );
+  await assertSucceeds(
+    ownerDb.collection("workspaces").doc(ALICE_UID).collection("settlement_requests").doc("settle_1").update({
+      status: "APPROVED",
+      ownerNote: "تم الاستلام",
+      processedAt: new Date(Date.now() - 200),
+      updatedAt: new Date(Date.now() - 200),
+    })
+  );
+
+  // Member activity attribution
+  await assertSucceeds(
+    staffDb.collection("workspaces").doc(ALICE_UID).collection("member_activity").doc("act_1").set({
+      ownerUid: ALICE_UID,
+      actorUid: BOB_UID,
+      actorEmail: "staff@example.com",
+      actorName: "الموزع بوب",
+      actorRole: "DISTRIBUTOR",
+      actionType: "بيع كرت",
+      targetName: "1001",
+      description: "بيع كرت 1001 من صندوق الموزع",
+      amount: 100.0,
+      createdAt: nowMinus,
+      updatedAt: nowMinus,
+    })
+  );
+
+  // When parent owner subscription expires/suspends, sub-user writes & single-doc reads are blocked immediately!
+  await testEnv.withSecurityRulesDisabled(async (ctx) => {
+    await ctx.firestore().collection("subscriptions").doc(ALICE_UID).update({
+      licenseStatus: "EXPIRED",
+      updatedAt: new Date(Date.now() - 100),
+    });
+  });
+  await assertFails(
+    staffDb.collection("workspaces").doc(ALICE_UID).collection("shared_routers").doc("r_192_168_88_1").get()
+  );
+  await assertFails(
+    staffDb.collection("workspaces").doc(ALICE_UID).collection("settlement_requests").doc("settle_2").set({
+      ownerUid: ALICE_UID,
+      memberUid: BOB_UID,
+      memberEmail: "staff@example.com",
+      memberName: "الموزع بوب",
+      amount: 50.0,
+      note: "محاولة بعد انتهاء اشتراك المالك",
+      status: "PENDING",
+      ownerNote: "",
+      createdAt: new Date(Date.now() - 100),
+      updatedAt: new Date(Date.now() - 100),
+    })
+  );
+});
+

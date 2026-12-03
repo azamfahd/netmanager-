@@ -124,7 +124,8 @@ fun AppRoot(viewModel: MainViewModel) {
 
                 is LicenseUiState.AdminBypass,
                 is LicenseUiState.TrialActive,
-                is LicenseUiState.SubscriptionActive -> {
+                is LicenseUiState.SubscriptionActive,
+                is LicenseUiState.WorkspaceMemberActive -> {
                     AppNavigation(
                         viewModel = viewModel,
                         onSignOut = { viewModel.exitGuestTrialMode() }
@@ -137,7 +138,8 @@ fun AppRoot(viewModel: MainViewModel) {
                 onAuthSuccess = {},
                 onStartGuestTrial = { viewModel.startGuestTrial() },
                 guestTrialSummary = guestSummary,
-                onStageActivationDraft = { draft -> viewModel.stagePendingActivationDraft(draft) }
+                onStageActivationDraft = { draft -> viewModel.stagePendingActivationDraft(draft) },
+                onStageInviteCode = { code -> viewModel.stageWorkspaceInviteCode(code) }
             )
         }
     } else {
@@ -170,13 +172,17 @@ fun AppRoot(viewModel: MainViewModel) {
                         onSubmitRequest = { plan, phone, note ->
                             viewModel.submitActivationRequest(plan, phone, note)
                         },
+                        onRedeemInviteCode = { code ->
+                            viewModel.redeemWorkspaceInviteCode(code)
+                        },
                         onSignOut = performSignOut
                     )
                 }
 
                 is LicenseUiState.AdminBypass,
                 is LicenseUiState.TrialActive,
-                is LicenseUiState.SubscriptionActive -> {
+                is LicenseUiState.SubscriptionActive,
+                is LicenseUiState.WorkspaceMemberActive -> {
                     AppNavigation(
                         viewModel = viewModel,
                         onSignOut = performSignOut

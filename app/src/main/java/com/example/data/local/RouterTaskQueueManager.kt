@@ -1,8 +1,13 @@
 package com.example.data.local
 
+import android.content.Context
 import android.util.Log
+import com.example.data.model.HotspotActiveUser
 import com.example.data.model.HotspotCard
+import com.example.data.model.HotspotProfile
 import com.example.data.network.MikrotikRepository
+import com.example.data.network.PlatformBridgeEngine
+import com.example.data.network.PlatformEndpointMap
 import kotlinx.coroutines.*
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -20,7 +25,8 @@ data class QueueProcessingResult(
 )
 
 class RouterTaskQueueManager(
-    private val appDao: AppDao
+    private val appDao: AppDao,
+    private val appContext: Context? = null
 ) {
     private val TAG = "RouterTaskQueue"
     private val queueMutex = Mutex()
@@ -31,10 +37,32 @@ class RouterTaskQueueManager(
     private val _lastProcessResult = MutableStateFlow<QueueProcessingResult?>(null)
     val lastProcessResult: StateFlow<QueueProcessingResult?> = _lastProcessResult.asStateFlow()
 
+    suspend fun enqueueAddCard(
+        card: HotspotCard,
+        routerIp: String = "",
+        targetMode: String = RouterTaskEntity.MODE_API
+    ): Long {
+        return withContext(Dispatchers.IO) {
+            if (card.name.isNotBlank()) {
+                try {
+                    appDao.deletePendingTasksByCardAndType(card.name, RouterTaskEntity.TYPE_CREATE_CARD)
+                } catch (_: Exception) {}
+            }
+            val task = RouterTaskEntity.createAddCardTask(card, routerIp, targetMode)
+            val insertedId = appDao.insertTask(task)
+            Log.d(TAG, "Enqueued CREATE_CARD task #$insertedId for card ${card.name} ($targetMode)")
+            insertedId
+        }
+    }
+
     /**
-     * Enqueue a card edit/update operation to be executed on the router.
+     * Enqueue a card edit/update operation to be executed on the router or platform.
      */
-    suspend fun enqueueEditCard(card: HotspotCard): Long {
+    suspend fun enqueueEditCard(
+        card: HotspotCard,
+        routerIp: String = "",
+        targetMode: String = RouterTaskEntity.MODE_API
+    ): Long {
         return withContext(Dispatchers.IO) {
             if (card.name.isNotBlank()) {
                 try {
@@ -42,27 +70,32 @@ class RouterTaskQueueManager(
                 } catch (_: Exception) {}
             }
 
-            val task = RouterTaskEntity.createEditTask(card)
+            val task = RouterTaskEntity.createEditTask(card, routerIp, targetMode)
             val insertedId = appDao.insertTask(task)
-            Log.d(TAG, "Enqueued EDIT_CARD task #$insertedId for card ${card.name}")
+            Log.d(TAG, "Enqueued EDIT_CARD task #$insertedId for card ${card.name} ($targetMode)")
             insertedId
         }
     }
 
     /**
-     * Enqueue a card deletion operation to be executed on the router.
+     * Enqueue a card deletion operation to be executed on the router or platform.
      */
-    suspend fun enqueueDeleteCard(cardId: String, cardName: String): Long {
+    suspend fun enqueueDeleteCard(
+        cardId: String,
+        cardName: String,
+        routerIp: String = "",
+        targetMode: String = RouterTaskEntity.MODE_API
+    ): Long {
         return withContext(Dispatchers.IO) {
-            // Deleting a card supersedes all pending edits/toggles/reactivations for this card
+            // Deleting a card supersedes all pending edits/toggles/reactivations/creations for this card
             if (cardName.isNotBlank()) {
                 try {
                     appDao.deleteTasksByCardName(cardName)
                 } catch (_: Exception) {}
             }
-            val task = RouterTaskEntity.createDeleteTask(cardId, cardName)
+            val task = RouterTaskEntity.createDeleteTask(cardId, cardName, routerIp, targetMode)
             val insertedId = appDao.insertTask(task)
-            Log.d(TAG, "Enqueued DELETE_CARD task #$insertedId for card $cardName (ID: $cardId)")
+            Log.d(TAG, "Enqueued DELETE_CARD task #$insertedId for card $cardName ($targetMode)")
             insertedId
         }
     }
@@ -70,16 +103,22 @@ class RouterTaskQueueManager(
     /**
      * Enqueue a toggle disabled operation (coalesces previous pending toggle for same card).
      */
-    suspend fun enqueueToggleDisabled(cardId: String, cardName: String, targetDisabled: Boolean): Long {
+    suspend fun enqueueToggleDisabled(
+        cardId: String,
+        cardName: String,
+        targetDisabled: Boolean,
+        routerIp: String = "",
+        targetMode: String = RouterTaskEntity.MODE_API
+    ): Long {
         return withContext(Dispatchers.IO) {
             if (cardName.isNotBlank()) {
                 try {
                     appDao.deletePendingTasksByCardAndType(cardName, RouterTaskEntity.TYPE_TOGGLE_CARD)
                 } catch (_: Exception) {}
             }
-            val task = RouterTaskEntity.createToggleTask(cardId, cardName, targetDisabled)
+            val task = RouterTaskEntity.createToggleTask(cardId, cardName, targetDisabled, routerIp, targetMode)
             val insertedId = appDao.insertTask(task)
-            Log.d(TAG, "Enqueued TOGGLE_CARD task #$insertedId for card $cardName")
+            Log.d(TAG, "Enqueued TOGGLE_CARD task #$insertedId for card $cardName ($targetMode)")
             insertedId
         }
     }
@@ -87,16 +126,20 @@ class RouterTaskQueueManager(
     /**
      * Enqueue a card reactivation operation (coalesces duplicates).
      */
-    suspend fun enqueueReactivateCard(card: HotspotCard): Long {
+    suspend fun enqueueReactivateCard(
+        card: HotspotCard,
+        routerIp: String = "",
+        targetMode: String = RouterTaskEntity.MODE_API
+    ): Long {
         return withContext(Dispatchers.IO) {
             if (card.name.isNotBlank()) {
                 try {
                     appDao.deletePendingTasksByCardAndType(card.name, RouterTaskEntity.TYPE_REACTIVATE_CARD)
                 } catch (_: Exception) {}
             }
-            val task = RouterTaskEntity.createReactivateTask(card)
+            val task = RouterTaskEntity.createReactivateTask(card, routerIp, targetMode)
             val insertedId = appDao.insertTask(task)
-            Log.d(TAG, "Enqueued REACTIVATE_CARD task #$insertedId for card ${card.name}")
+            Log.d(TAG, "Enqueued REACTIVATE_CARD task #$insertedId for card ${card.name} ($targetMode)")
             insertedId
         }
     }
@@ -104,16 +147,125 @@ class RouterTaskQueueManager(
     /**
      * Enqueue a card verification and activation operation (coalesces duplicates).
      */
-    suspend fun enqueueVerifyAndActivateCard(card: HotspotCard): Long {
+    suspend fun enqueueVerifyAndActivateCard(
+        card: HotspotCard,
+        routerIp: String = "",
+        targetMode: String = RouterTaskEntity.MODE_API
+    ): Long {
         return withContext(Dispatchers.IO) {
             if (card.name.isNotBlank()) {
                 try {
                     appDao.deletePendingTasksByCardAndType(card.name, RouterTaskEntity.TYPE_VERIFY_ACTIVATE_CARD)
                 } catch (_: Exception) {}
             }
-            val task = RouterTaskEntity.createVerifyActivateTask(card)
+            val task = RouterTaskEntity.createVerifyActivateTask(card, routerIp, targetMode)
             val insertedId = appDao.insertTask(task)
-            Log.d(TAG, "Enqueued VERIFY_ACTIVATE_CARD task #$insertedId for card ${card.name}")
+            Log.d(TAG, "Enqueued VERIFY_ACTIVATE_CARD task #$insertedId for card ${card.name} ($targetMode)")
+            insertedId
+        }
+    }
+
+    suspend fun enqueueAddProfile(
+        profile: HotspotProfile,
+        routerIp: String = "",
+        targetMode: String = RouterTaskEntity.MODE_API
+    ): Long {
+        return withContext(Dispatchers.IO) {
+            if (profile.name.isNotBlank()) {
+                try {
+                    appDao.deletePendingTasksByCardAndType(profile.name, RouterTaskEntity.TYPE_ADD_PROFILE)
+                } catch (_: Exception) {}
+            }
+            val task = RouterTaskEntity.createAddProfileTask(
+                name = profile.name,
+                sharedUsers = profile.sharedUsers,
+                rateLimit = profile.rateLimit,
+                sessionTimeout = profile.sessionTimeout,
+                keepaliveTimeout = profile.keepaliveTimeout,
+                price = profile.price,
+                source = profile.source,
+                routerIp = routerIp,
+                targetMode = targetMode
+            )
+            val insertedId = appDao.insertTask(task)
+            Log.d(TAG, "Enqueued ADD_PROFILE task #$insertedId for ${profile.name} ($targetMode)")
+            insertedId
+        }
+    }
+
+    suspend fun enqueueUpdateProfile(
+        profile: HotspotProfile,
+        routerIp: String = "",
+        targetMode: String = RouterTaskEntity.MODE_API
+    ): Long {
+        return withContext(Dispatchers.IO) {
+            if (profile.name.isNotBlank()) {
+                try {
+                    appDao.deletePendingTasksByCardAndType(profile.name, RouterTaskEntity.TYPE_UPDATE_PROFILE)
+                } catch (_: Exception) {}
+            }
+            val task = RouterTaskEntity.createUpdateProfileTask(
+                profileId = profile.id,
+                name = profile.name,
+                sharedUsers = profile.sharedUsers,
+                rateLimit = profile.rateLimit,
+                sessionTimeout = profile.sessionTimeout,
+                keepaliveTimeout = profile.keepaliveTimeout,
+                source = profile.source,
+                routerIp = routerIp,
+                targetMode = targetMode
+            )
+            val insertedId = appDao.insertTask(task)
+            Log.d(TAG, "Enqueued UPDATE_PROFILE task #$insertedId for ${profile.name} ($targetMode)")
+            insertedId
+        }
+    }
+
+    suspend fun enqueueDeleteProfile(
+        profile: HotspotProfile,
+        routerIp: String = "",
+        targetMode: String = RouterTaskEntity.MODE_API
+    ): Long {
+        return withContext(Dispatchers.IO) {
+            if (profile.name.isNotBlank()) {
+                try {
+                    appDao.deletePendingTasksByCardAndType(profile.name, RouterTaskEntity.TYPE_DELETE_PROFILE)
+                } catch (_: Exception) {}
+            }
+            val task = RouterTaskEntity.createDeleteProfileTask(
+                profileId = profile.id,
+                name = profile.name,
+                source = profile.source,
+                routerIp = routerIp,
+                targetMode = targetMode
+            )
+            val insertedId = appDao.insertTask(task)
+            Log.d(TAG, "Enqueued DELETE_PROFILE task #$insertedId for ${profile.name} ($targetMode)")
+            insertedId
+        }
+    }
+
+    suspend fun enqueueKickUser(
+        user: HotspotActiveUser,
+        routerIp: String = "",
+        targetMode: String = RouterTaskEntity.MODE_API
+    ): Long {
+        return withContext(Dispatchers.IO) {
+            if (user.user.isNotBlank()) {
+                try {
+                    appDao.deletePendingTasksByCardAndType(user.user, RouterTaskEntity.TYPE_KICK_USER)
+                } catch (_: Exception) {}
+            }
+            val task = RouterTaskEntity.createKickUserTask(
+                userId = user.id,
+                username = user.user,
+                address = user.address,
+                macAddress = user.macAddress,
+                routerIp = routerIp,
+                targetMode = targetMode
+            )
+            val insertedId = appDao.insertTask(task)
+            Log.d(TAG, "Enqueued KICK_USER task #$insertedId for ${user.user} ($targetMode)")
             insertedId
         }
     }
@@ -226,20 +378,51 @@ class RouterTaskQueueManager(
     }
 
     /**
-     * Executes the individual task against MikrotikRepository.
+     * Executes an individual task against either a custom Platform HTTP bridge (MODE_PLATFORM)
+     * or MikrotikRepository (MODE_API).
      */
     private suspend fun executeTaskOnRouter(task: RouterTaskEntity, repository: MikrotikRepository): Result<Boolean> {
         return try {
+            if (task.targetMode == RouterTaskEntity.MODE_PLATFORM) {
+                val savedRouter = if (task.routerIp.isNotBlank()) {
+                    appDao.getSavedRouterByIp(task.routerIp)
+                } else null
+                val lookupHost = savedRouter?.platformBaseUrl?.ifBlank { savedRouter.ipAddress } ?: task.routerIp
+                val savedBridge = appContext?.let { ctx ->
+                    if (lookupHost.isNotBlank()) WebPortalCacheManager.loadBridgeConfig(ctx, lookupHost) else null
+                }
+                val baseUrl = savedRouter?.platformBaseUrl?.takeIf { it.isNotBlank() }
+                    ?: savedBridge?.platformHost?.takeIf { it.isNotBlank() }?.let { "https://$it" }
+                    ?: ""
+                if (baseUrl.isBlank()) {
+                    return Result.failure(Exception("رابط المنصة غير متوفر لتنفيذ العملية المؤجلة"))
+                }
+                val endpointsRaw = savedBridge?.endpointsJson?.ifBlank { null }
+                    ?: savedRouter?.platformEndpointsJson.orEmpty()
+                val endpointMap = PlatformEndpointMap.fromJsonString(endpointsRaw)
+                return PlatformBridgeEngine.executePlatformMutation(
+                    baseUrl = baseUrl,
+                    endpointMap = endpointMap,
+                    cookieHeader = savedBridge?.cookieHeader.orEmpty(),
+                    authTokensJson = savedBridge?.authTokensJson.orEmpty(),
+                    taskType = task.taskType,
+                    payloadJson = task.payloadJson
+                )
+            }
+
             when (task.taskType) {
+                RouterTaskEntity.TYPE_CREATE_CARD -> {
+                    val card = RouterTaskEntity.parseCardFromPayload(task.payloadJson)
+                        ?: return Result.failure(Exception("تعذر استخراج بيانات الكرت الجديد"))
+                    repository.addSingleCard(card)
+                }
                 RouterTaskEntity.TYPE_EDIT_CARD -> {
                     val card = RouterTaskEntity.parseCardFromPayload(task.payloadJson)
                         ?: return Result.failure(Exception("تعذر استخراج بيانات الكرت من الحمولة المحفوظة"))
                     repository.updateCard(card)
                 }
                 RouterTaskEntity.TYPE_DELETE_CARD -> {
-                    val cardId = task.cardId
-                    val cardName = task.cardName
-                    repository.deleteCard(cardId, cardName)
+                    repository.deleteCard(task.cardId, task.cardName)
                 }
                 RouterTaskEntity.TYPE_TOGGLE_CARD -> {
                     val json = JSONObject(task.payloadJson)
@@ -256,6 +439,55 @@ class RouterTaskQueueManager(
                     val card = RouterTaskEntity.parseCardFromPayload(task.payloadJson)
                         ?: return Result.failure(Exception("تعذر استخراج بيانات الكرت للتفعيل"))
                     repository.verifyAndActivateCard(card)
+                }
+                RouterTaskEntity.TYPE_ADD_PROFILE -> {
+                    val json = JSONObject(task.payloadJson)
+                    val profile = HotspotProfile(
+                        id = json.optString("id", task.cardId),
+                        name = json.optString("name", task.cardName),
+                        sharedUsers = json.optInt("sharedUsers", 1),
+                        rateLimit = json.optString("rateLimit", ""),
+                        sessionTimeout = json.optString("sessionTimeout", "1d"),
+                        keepaliveTimeout = json.optString("keepaliveTimeout", "5m"),
+                        price = json.optString("price", ""),
+                        source = json.optString("source", "hotspot")
+                    )
+                    repository.createProfile(profile)
+                }
+                RouterTaskEntity.TYPE_UPDATE_PROFILE -> {
+                    val json = JSONObject(task.payloadJson)
+                    val profile = HotspotProfile(
+                        id = json.optString("id", task.cardId),
+                        name = json.optString("name", task.cardName),
+                        sharedUsers = json.optInt("sharedUsers", 1),
+                        rateLimit = json.optString("rateLimit", ""),
+                        sessionTimeout = json.optString("sessionTimeout", "1d"),
+                        keepaliveTimeout = json.optString("keepaliveTimeout", "5m"),
+                        source = json.optString("source", "hotspot")
+                    )
+                    repository.updateProfile(profile)
+                }
+                RouterTaskEntity.TYPE_DELETE_PROFILE -> {
+                    val json = JSONObject(task.payloadJson)
+                    val profile = HotspotProfile(
+                        id = json.optString("id", task.cardId),
+                        name = json.optString("name", task.cardName),
+                        source = json.optString("source", "hotspot")
+                    )
+                    repository.deleteProfile(profile)
+                }
+                RouterTaskEntity.TYPE_KICK_USER -> {
+                    val json = JSONObject(task.payloadJson)
+                    val user = HotspotActiveUser(
+                        id = json.optString("id", task.cardId),
+                        user = json.optString("user", task.cardName),
+                        address = json.optString("address", ""),
+                        macAddress = json.optString("macAddress", ""),
+                        uptime = "0s",
+                        bytesIn = 0L,
+                        bytesOut = 0L
+                    )
+                    repository.kickUser(user)
                 }
                 else -> {
                     Result.failure(Exception("نوع المهمة غير معروف: ${task.taskType}"))

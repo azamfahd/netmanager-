@@ -34,7 +34,11 @@ data class PlatformBridgeSavedConfig(
     val username: String = "",
     val password: String = "",
     val useHttps: Boolean = false,
-    val updatedAt: Long = System.currentTimeMillis()
+    val updatedAt: Long = System.currentTimeMillis(),
+    val endpointsJson: String = "",
+    val authTokensJson: String = "",
+    val cookieHeader: String = "",
+    val connectionKind: String = "AUTO_MIKROTIK"
 )
 
 object WebPortalCacheManager {
@@ -174,19 +178,24 @@ object WebPortalCacheManager {
 
     @Synchronized
     fun saveBridgeConfig(context: Context, config: PlatformBridgeSavedConfig) {
-        if (config.platformHost.isBlank() || config.routerHost.isBlank()) return
+        if (config.platformHost.isBlank()) return
+        val resolvedRouterHost = config.routerHost.ifBlank { config.platformHost }
         try {
             val dir = getHostDir(context, config.platformHost)
             val target = File(dir, BRIDGE_FILE)
             val tmp = File(dir, "$BRIDGE_FILE.tmp")
             val json = JSONObject().apply {
                 put("platformHost", config.platformHost)
-                put("routerHost", config.routerHost)
+                put("routerHost", resolvedRouterHost)
                 put("apiPort", config.apiPort)
                 put("username", config.username)
                 put("password", config.password)
                 put("useHttps", config.useHttps)
                 put("updatedAt", config.updatedAt)
+                put("endpointsJson", config.endpointsJson)
+                put("authTokensJson", config.authTokensJson)
+                put("cookieHeader", config.cookieHeader)
+                put("connectionKind", config.connectionKind)
             }
             tmp.writeText(json.toString())
             if (tmp.exists()) {
@@ -204,16 +213,20 @@ object WebPortalCacheManager {
             val file = File(dir, BRIDGE_FILE)
             if (!file.exists()) return null
             val json = JSONObject(file.readText())
-            val routerHost = json.optString("routerHost").trim()
-            if (routerHost.isBlank()) return null
+            val platformHost = json.optString("platformHost").ifBlank { extractHostKey(hostOrUrl) }
+            val routerHost = json.optString("routerHost").trim().ifBlank { platformHost }
             PlatformBridgeSavedConfig(
-                platformHost = json.optString("platformHost").ifBlank { extractHostKey(hostOrUrl) },
+                platformHost = platformHost,
                 routerHost = routerHost,
                 apiPort = json.optInt("apiPort", 8728).takeIf { it in 1..65535 } ?: 8728,
                 username = json.optString("username"),
                 password = json.optString("password"),
                 useHttps = json.optBoolean("useHttps", false),
-                updatedAt = json.optLong("updatedAt", 0L)
+                updatedAt = json.optLong("updatedAt", 0L),
+                endpointsJson = json.optString("endpointsJson"),
+                authTokensJson = json.optString("authTokensJson"),
+                cookieHeader = json.optString("cookieHeader"),
+                connectionKind = json.optString("connectionKind").ifBlank { "AUTO_MIKROTIK" }
             )
         } catch (_: Exception) {
             null

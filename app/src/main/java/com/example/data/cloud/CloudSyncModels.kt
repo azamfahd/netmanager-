@@ -31,6 +31,35 @@ data class CloudSavedRouter(
     val password: String? = null,
     val useHttps: Boolean = false,
     val lastConnectedTime: Long = 0L,
+    val connectionKind: String = "AUTO_MIKROTIK",
+    val platformBaseUrl: String = "",
+    val platformEndpointsJson: String = "",
+    val platformMode: Boolean = false,
+    val inventorySyncedAt: Long = 0L,
+    @ServerTimestamp val createdAt: Timestamp? = null,
+    @ServerTimestamp val updatedAt: Timestamp? = null
+)
+
+@Keep
+@IgnoreExtraProperties
+data class CloudRouterInventory(
+    @DocumentId val id: String = "",
+    val userId: String = "",
+    val routerKey: String = "",
+    val routerIp: String = "",
+    val routerName: String = "",
+    val connectionKind: String = "AUTO_MIKROTIK",
+    val platformBaseUrl: String = "",
+    val platformEndpointsJson: String = "",
+    val cardsCount: Long = 0L,
+    val profilesCount: Long = 0L,
+    val nodesCount: Long = 0L,
+    val cardsJson: String = "[]",
+    val profilesJson: String = "[]",
+    val nodesJson: String = "[]",
+    val serversJson: String = "[]",
+    val resourceJson: String = "{}",
+    val snapshotTimestamp: Long = 0L,
     @ServerTimestamp val createdAt: Timestamp? = null,
     @ServerTimestamp val updatedAt: Timestamp? = null
 )
@@ -116,6 +145,7 @@ data class CloudBatchHistory(
 
 data class CloudSyncSummary(
     val savedRoutersCount: Int = 0,
+    val routerInventoriesCount: Int = 0,
     val posAgentsCount: Int = 0,
     val posPaymentsCount: Int = 0,
     val posAssignmentsCount: Int = 0,
@@ -125,7 +155,7 @@ data class CloudSyncSummary(
     val lastSyncedAtMs: Long = System.currentTimeMillis()
 ) {
     val totalRecordsCount: Int
-        get() = savedRoutersCount + posAgentsCount + posPaymentsCount +
+        get() = savedRoutersCount + routerInventoriesCount + posAgentsCount + posPaymentsCount +
             posAssignmentsCount + packagePricingsCount + monthlyProfitsCount + batchHistoryCount
 }
 

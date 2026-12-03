@@ -765,7 +765,7 @@ fun WebPortalScreen(
                             }
                             Spacer(modifier = Modifier.width(4.dp))
                             Text(
-                                text = if (isBridgingNow) "جاري الجلب" else "للنظام",
+                                text = if (isBridgingNow) "جاري الجلب..." else "جلب كل شيء",
                                 fontSize = 11.sp,
                                 fontWeight = FontWeight.Bold
                             )

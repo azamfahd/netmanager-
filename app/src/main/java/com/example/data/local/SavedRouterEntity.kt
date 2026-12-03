@@ -13,7 +13,12 @@ data class SavedRouterEntity(
     val username: String,
     val password: String = "",
     val useHttps: Boolean = false,
-    val lastConnectedTime: Long = System.currentTimeMillis()
+    val lastConnectedTime: Long = System.currentTimeMillis(),
+    val connectionKind: String = "AUTO_MIKROTIK", // AUTO_MIKROTIK, API_VIA_PLATFORM, SESSION_EXTRACTED, WEB_PORTAL
+    val platformBaseUrl: String = "",
+    val platformEndpointsJson: String = "",
+    val isPlatformMode: Boolean = false,
+    val inventorySyncedAt: Long = 0L
 )
 
 @Entity(tableName = "batch_history")

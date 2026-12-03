@@ -6,12 +6,22 @@ import android.util.Log
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.viewModelScope
+import com.example.data.cloud.CloudSettlementRequest
 import com.example.data.cloud.CloudSyncCoordinator
 import com.example.data.cloud.CloudSyncUiState
+import com.example.data.cloud.CloudWorkspaceActivity
+import com.example.data.cloud.CloudWorkspaceInvite
+import com.example.data.cloud.CloudWorkspaceMember
 import com.example.data.cloud.FirestoreCloudSyncRepository
+import com.example.data.cloud.FirestoreWorkspaceRepository
 import com.example.data.cloud.LicenseManager
+import com.example.data.cloud.WorkspaceCoordinator
+import com.example.data.cloud.WorkspacePermission
+import com.example.data.cloud.WorkspaceRoleTemplate
+import com.example.data.cloud.WorkspaceSessionScope
 import com.example.data.local.AppDatabase
 import com.example.data.local.BatchHistoryEntity
+import com.example.data.local.WorkspaceQuotaCardEntity
 import com.example.data.local.PosAgentEntity
 import com.example.data.local.PosAgentSummary
 import com.example.data.local.PosCardAssignmentEntity
@@ -49,6 +59,7 @@ import com.example.data.network.BridgeAttemptOutcome
 import com.example.data.network.MikrotikRepository
 import com.example.data.network.NetworkUtils
 import com.example.data.network.PlatformBridgeEngine
+import com.example.data.network.PlatformEndpointMap
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.channels.BufferOverflow
 import kotlinx.coroutines.delay
@@ -102,19 +113,61 @@ class MainViewModel(
     private val appContext: Context? = null
 ) : ViewModel() {
 
-    private val cloudSyncCoordinator: CloudSyncCoordinator? = appContext?.let { ctx ->
-        CloudSyncCoordinator(FirestoreCloudSyncRepository(ctx), database)
+    private val workspaceRepo: FirestoreWorkspaceRepository? = appContext?.let { ctx ->
+        FirestoreWorkspaceRepository(ctx)
     }
 
     private val licenseManager: LicenseManager? = appContext?.let { ctx ->
-        LicenseManager(com.example.data.cloud.FirestoreLicenseRepository(ctx))
+        LicenseManager(
+            repo = com.example.data.cloud.FirestoreLicenseRepository(ctx),
+            workspaceRepo = workspaceRepo,
+            database = database
+        )
     }
+
+    private val cloudSyncCoordinator: CloudSyncCoordinator? = appContext?.let { ctx ->
+        CloudSyncCoordinator(
+            cloudRepo = FirestoreCloudSyncRepository(ctx),
+            database = database,
+            appContext = ctx,
+            workspaceRepo = workspaceRepo,
+            onWorkspacePermissionDenied = { licenseManager?.notifyWorkspacePermissionDenied() }
+        )
+    }
+
+    private val workspaceCoordinator: WorkspaceCoordinator? = if (appContext != null && workspaceRepo != null && licenseManager != null) {
+        WorkspaceCoordinator(
+            workspaceRepo = workspaceRepo,
+            licenseManager = licenseManager,
+            cloudSyncCoordinator = cloudSyncCoordinator,
+            database = database,
+            appContext = appContext
+        )
+    } else null
 
     val cloudSyncUiState: StateFlow<CloudSyncUiState> =
         cloudSyncCoordinator?.syncUiState ?: MutableStateFlow(CloudSyncUiState.SignedOut)
 
     val licenseUiState: StateFlow<com.example.data.cloud.LicenseUiState> =
         licenseManager?.licenseUiState ?: MutableStateFlow(com.example.data.cloud.LicenseUiState.Checking)
+
+    val workspaceScope: StateFlow<WorkspaceSessionScope> =
+        licenseManager?.workspaceScope ?: MutableStateFlow(WorkspaceSessionScope())
+
+    val workspaceInvites: StateFlow<List<CloudWorkspaceInvite>> =
+        workspaceCoordinator?.workspaceInvites ?: MutableStateFlow(emptyList())
+
+    val workspaceMembers: StateFlow<List<CloudWorkspaceMember>> =
+        workspaceCoordinator?.workspaceMembers ?: MutableStateFlow(emptyList())
+
+    val workspaceSettlements: StateFlow<List<CloudSettlementRequest>> =
+        workspaceCoordinator?.workspaceSettlements ?: MutableStateFlow(emptyList())
+
+    val ownQuotaCards: StateFlow<List<WorkspaceQuotaCardEntity>> =
+        workspaceCoordinator?.ownQuotaCards ?: MutableStateFlow(emptyList())
+
+    val workspaceActivities: StateFlow<List<CloudWorkspaceActivity>> =
+        workspaceCoordinator?.workspaceActivities ?: MutableStateFlow(emptyList())
 
     val isOwnerAdmin: StateFlow<Boolean> =
         licenseManager?.isOwnerAdmin ?: MutableStateFlow(false)
@@ -144,6 +197,15 @@ class MainViewModel(
         licenseManager?.stageActivationDraft(draft)
     }
 
+    fun stageWorkspaceInviteCode(code: String) {
+        licenseManager?.stageInviteCode(code)
+    }
+
+    suspend fun redeemWorkspaceInviteCode(code: String): Result<String> {
+        return licenseManager?.redeemInviteCodeNow(code)
+            ?: Result.failure(IllegalStateException("خدمة المساحات غير متوفرة"))
+    }
+
     fun bindCloudUser(uid: String, email: String, displayName: String) {
         licenseManager?.start(
             uid = uid,
@@ -155,16 +217,120 @@ class MainViewModel(
                 }
             }
         )
-        cloudSyncCoordinator?.start(uid, email, displayName)
+        workspaceCoordinator?.bind(uid, email, displayName)
     }
 
     fun unbindCloudUser() {
         licenseManager?.stop()
+        workspaceCoordinator?.unbind()
         cloudSyncCoordinator?.stop()
     }
 
     fun syncCloudNow() {
         cloudSyncCoordinator?.syncNow()
+        viewModelScope.launch {
+            workspaceCoordinator?.syncPendingOfflineQuotaSales()
+        }
+    }
+
+    suspend fun saveWorkspaceMemberInvite(
+        workspaceName: String,
+        memberEmail: String,
+        memberDisplayName: String,
+        inviteCode: String,
+        roleTemplate: WorkspaceRoleTemplate,
+        permissions: Set<WorkspacePermission>,
+        allowedRouterKeys: List<String>,
+        creditLimit: Double,
+        creditLimitEnforced: Boolean,
+        discountPercent: Double
+    ): Result<CloudWorkspaceInvite> {
+        val coord = workspaceCoordinator
+            ?: return Result.failure(IllegalStateException("خدمة الفريق غير متاحة"))
+        return coord.saveOrInviteMember(
+            workspaceName = workspaceName,
+            memberEmail = memberEmail,
+            memberDisplayName = memberDisplayName,
+            inviteCode = inviteCode,
+            roleTemplate = roleTemplate,
+            permissions = permissions,
+            allowedRouterKeys = allowedRouterKeys,
+            creditLimit = creditLimit,
+            creditLimitEnforced = creditLimitEnforced,
+            discountPercent = discountPercent
+        )
+    }
+
+    suspend fun toggleWorkspaceMemberStatus(
+        inviteId: String,
+        memberUid: String,
+        enable: Boolean
+    ): Result<Unit> {
+        val coord = workspaceCoordinator
+            ?: return Result.failure(IllegalStateException("خدمة الفريق غير متاحة"))
+        return coord.toggleMemberStatus(inviteId, memberUid, enable)
+    }
+
+    suspend fun assignQuotaCardsToWorkspaceMember(
+        member: CloudWorkspaceMember,
+        selectedCards: List<HotspotCard>
+    ): Result<Int> {
+        val coord = workspaceCoordinator
+            ?: return Result.failure(IllegalStateException("خدمة الفريق غير متاحة"))
+        val routerIp = activeRouterIpKey().ifBlank { _currentConfig.value.ipAddress }
+        val pricingsByName = packagePricings.value.associateBy { it.profileName.trim().lowercase() }
+        val withPrices = selectedCards.map { card ->
+            val explicit = parseBatchPriceValue(card.price)
+            val fallback = pricingsByName[card.profile.trim().lowercase()]?.salePrice ?: 0.0
+            card to (if (explicit > 0.0) explicit else fallback)
+        }
+        return coord.assignCardsQuotaToMember(
+            member = member,
+            routerKey = routerIp,
+            routerIp = routerIp,
+            cardsWithPrice = withPrices
+        )
+    }
+
+    suspend fun processWorkspaceSettlementRequest(
+        request: CloudSettlementRequest,
+        approve: Boolean,
+        ownerNote: String
+    ): Result<Unit> {
+        val coord = workspaceCoordinator
+            ?: return Result.failure(IllegalStateException("خدمة الفريق غير متاحة"))
+        return coord.processSettlementRequest(request, approve, ownerNote)
+    }
+
+    suspend fun submitMyCashboxSettlementRequest(
+        amount: Double,
+        note: String
+    ): Result<CloudSettlementRequest> {
+        val coord = workspaceCoordinator
+            ?: return Result.failure(IllegalStateException("خدمة الصندوق غير متاحة"))
+        return coord.submitMySettlementRequest(amount, note)
+    }
+
+    fun sellQuotaCardFromCashbox(quota: WorkspaceQuotaCardEntity) {
+        val matchingCard = cards.value.firstOrNull { it.name.equals(quota.cardName, ignoreCase = true) }
+            ?: HotspotCard(
+                id = quota.quotaId,
+                name = quota.cardName,
+                password = quota.cardPassword,
+                profile = quota.profileName,
+                price = quota.priceAmount.toInt().toString(),
+                comment = quota.batchId,
+                disabled = false
+            )
+        verifyAndActivateCard(matchingCard)
+    }
+
+    private fun checkPermissionOrToast(permission: WorkspacePermission, denyMessage: String): Boolean {
+        if (!workspaceScope.value.hasPermission(permission)) {
+            _toastEvent.tryEmit("🔒 $denyMessage")
+            return false
+        }
+        return true
     }
 
     suspend fun refreshLicenseStatus(): Result<Unit> {
@@ -282,8 +448,8 @@ class MainViewModel(
     val batchHistory: StateFlow<List<BatchHistoryEntity>> = database.appDao().getAllBatches()
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
 
-    // Local Task Queue for Offline Operations & Exponential Backoff
-    val taskQueueManager = RouterTaskQueueManager(database.appDao())
+    // Local Task Queue for Offline Operations & Exponential Backoff (API + Platform)
+    val taskQueueManager = RouterTaskQueueManager(database.appDao(), appContext)
     val pendingTasksCount: StateFlow<Int> = database.appDao().getPendingTaskCountFlow()
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), 0)
     val isProcessingQueue: StateFlow<Boolean> = taskQueueManager.isProcessing
@@ -404,7 +570,12 @@ class MainViewModel(
                 is ConnectionState.WebPortal -> runCatching { android.net.Uri.parse(currentConn.url).host }.getOrNull().orEmpty()
                 else -> ""
             }.ifBlank { _currentConfig.value.ipAddress }
-            val actor = _currentConfig.value.username.ifBlank { "admin" }
+            val ws = workspaceScope.value
+            val actor = if (ws.isSubUser) {
+                "${ws.memberDisplayName.ifBlank { ws.memberEmail }} (${ws.roleTemplate.titleAr})"
+            } else {
+                _currentConfig.value.username.ifBlank { "admin" }
+            }
             val timestamp = System.currentTimeMillis()
             val log = com.example.data.local.SystemEventLogEntity(
                 actionType = actionType,
@@ -418,6 +589,9 @@ class MainViewModel(
                 timestamp = timestamp
             )
             database.appDao().insertSystemEventLog(log)
+            if (ws.isSubUser && actionType != "بيع كرت" && actionType != "بيع أوفلاين من الحصة") {
+                workspaceCoordinator?.logSubUserAction(actionType, targetName, description)
+            }
         }
     }
 
@@ -793,6 +967,7 @@ class MainViewModel(
     }
 
     fun updatePackageCostAndPrice(profileName: String, costPrice: Double, salePrice: Double) {
+        if (!checkPermissionOrToast(WorkspacePermission.MANAGE_PROFILES, "لا تملك صلاحية تعديل أسعار الباقات")) return
         viewModelScope.launch {
             val cleanCost = if (costPrice.isFinite()) costPrice.coerceAtLeast(0.0) else 0.0
             val cleanSale = if (salePrice.isFinite()) salePrice.coerceAtLeast(0.0) else 0.0
@@ -1998,6 +2173,46 @@ class MainViewModel(
         connectToRouter(config, saveToFavorites = true, context = ctx)
     }
 
+    private suspend fun persistSnapshotLocalAndCloud(
+        ctx: Context?,
+        snapshot: com.example.data.local.RouterSnapshot,
+        connectionKind: String = "AUTO_MIKROTIK",
+        platformBaseUrl: String = "",
+        platformEndpointsJson: String = "",
+        forceCloudPush: Boolean = true
+    ) {
+        if (snapshot.isDemo || snapshot.ipAddress.isBlank()) return
+        if (ctx != null) {
+            com.example.data.local.RouterCacheManager.saveSnapshot(
+                context = ctx,
+                ipAddress = snapshot.ipAddress,
+                routerName = snapshot.routerName,
+                resource = snapshot.resource,
+                routerBoard = snapshot.routerBoard,
+                cards = snapshot.cards,
+                profiles = snapshot.profiles,
+                activeUsers = snapshot.activeUsers,
+                servers = snapshot.servers,
+                nodes = snapshot.nodes,
+                logs = snapshot.logs,
+                ipBindings = snapshot.ipBindings,
+                isDemo = false,
+                timestampOverride = snapshot.timestamp
+            )
+            lastSnapshotSignature = com.example.data.local.RouterCacheManager.computeSnapshotSignature(snapshot)
+            lastSnapshotSaveTimeMs = snapshot.timestamp
+            _latestCachedSnapshot.value = snapshot
+        }
+        if (forceCloudPush) {
+            cloudSyncCoordinator?.pushRouterInventory(
+                snapshot = snapshot,
+                connectionKind = connectionKind,
+                platformBaseUrl = platformBaseUrl,
+                platformEndpointsJson = platformEndpointsJson
+            )
+        }
+    }
+
     fun bridgeWebPortalToNativeSystem(
         portal: ConnectionState.WebPortal,
         currentPageUrl: String,
@@ -2015,7 +2230,7 @@ class MainViewModel(
         val portalHost = com.example.data.local.WebPortalCacheManager.extractHostKey(portal.url)
 
         viewModelScope.launch {
-            _platformBridgeUiState.value = PlatformBridgeUiState.Bridging("جاري تحليل جلسة المنصة وفحص ارتباط المايكروتك...")
+            _platformBridgeUiState.value = PlatformBridgeUiState.Bridging("جاري تحليل جلسة المنصة والزحف التلقائي لكل الأقسام...")
             val extracted = withContext(Dispatchers.Default) {
                 PlatformBridgeEngine.parseInspectionJson(rawInspectionJson, effectiveUrl)
             }
@@ -2044,20 +2259,24 @@ class MainViewModel(
                 is BridgeAttemptOutcome.SuccessViaApi -> {
                     val activeCfg = outcome.resolvedConfig
                     _currentConfig.value = activeCfg
-                    if (ctx != null) {
-                        if (saveOverride || !overrideHost.isNullOrBlank() || overridePort != null) {
-                            com.example.data.local.WebPortalCacheManager.saveBridgeConfig(
-                                ctx,
-                                com.example.data.local.PlatformBridgeSavedConfig(
-                                    platformHost = portalHost,
-                                    routerHost = activeCfg.ipAddress,
-                                    apiPort = activeCfg.port,
-                                    username = activeCfg.username,
-                                    password = activeCfg.password,
-                                    useHttps = activeCfg.useHttps
-                                )
+                    val authJson = org.json.JSONObject(extracted.authTokens).toString()
+                    val endpointsJson = extracted.endpointMap.toJsonString()
+                    if (ctx != null && (saveOverride || !overrideHost.isNullOrBlank() || overridePort != null)) {
+                        com.example.data.local.WebPortalCacheManager.saveBridgeConfig(
+                            ctx,
+                            com.example.data.local.PlatformBridgeSavedConfig(
+                                platformHost = portalHost,
+                                routerHost = activeCfg.ipAddress,
+                                apiPort = activeCfg.port,
+                                username = activeCfg.username,
+                                password = activeCfg.password,
+                                useHttps = activeCfg.useHttps,
+                                endpointsJson = endpointsJson,
+                                authTokensJson = authJson,
+                                cookieHeader = cookieHeader,
+                                connectionKind = "API_VIA_PLATFORM"
                             )
-                        }
+                        )
                     }
 
                     val liveBoardName = repository.resourceState.value.boardName
@@ -2077,6 +2296,7 @@ class MainViewModel(
                         lastSavedTime = portal.lastSavedTime
                     )
                     _platformBridgeUiState.value = PlatformBridgeUiState.Idle
+                    val nowTs = System.currentTimeMillis()
                     _connectionState.value = ConnectionState.Connected(
                         routerName = finalRouterName,
                         ipAddress = activeCfg.ipAddress,
@@ -2084,48 +2304,135 @@ class MainViewModel(
                         isSyncing = false,
                         isFromCache = false,
                         isOffline = false,
-                        lastSyncTime = System.currentTimeMillis(),
+                        lastSyncTime = nowTs,
                         platformBridgeOrigin = bridgeOrigin
+                    )
+                    val existingSaved = database.appDao().getSavedRouterByIp(activeCfg.ipAddress)
+                    val savedEntity = SavedRouterEntity(
+                        id = existingSaved?.id ?: 0L,
+                        name = finalRouterName,
+                        ipAddress = activeCfg.ipAddress,
+                        port = activeCfg.port,
+                        username = activeCfg.username.ifBlank { portal.username },
+                        password = activeCfg.password.ifBlank { portal.password.ifBlank { existingSaved?.password.orEmpty() } },
+                        useHttps = activeCfg.useHttps,
+                        lastConnectedTime = nowTs,
+                        connectionKind = "API_VIA_PLATFORM",
+                        platformBaseUrl = effectiveUrl,
+                        platformEndpointsJson = endpointsJson,
+                        isPlatformMode = true,
+                        inventorySyncedAt = nowTs
+                    )
+                    val insertedId = database.appDao().insertSavedRouter(savedEntity)
+                    cloudSyncCoordinator?.pushSavedRouter(savedEntity.copy(id = insertedId))
+
+                    val snapshot = repository.getCurrentSnapshot(activeCfg.ipAddress, finalRouterName)
+                    persistSnapshotLocalAndCloud(
+                        ctx = ctx,
+                        snapshot = snapshot,
+                        connectionKind = "API_VIA_PLATFORM",
+                        platformBaseUrl = effectiveUrl,
+                        platformEndpointsJson = endpointsJson
                     )
                     recordSystemEvent(
                         actionType = "ربط وسيط API",
                         targetType = "منصة وسيطة",
                         targetName = finalRouterName,
-                        description = "تم جلب كامل البيانات من (${activeCfg.ipAddress}:${activeCfg.port}) عبر المنصة (${portal.serverName})",
+                        description = "تم جلب كامل البيانات من (${activeCfg.ipAddress}:${activeCfg.port}) عبر المنصة (${portal.serverName}) ومزامنتها محلياً وسحابياً",
                         status = "SUCCESS"
                     )
-                    _toastEvent.emit("✅ تم ربط المايكروتك عبر المنصة وجلب جميع البيانات للنظام!")
-                    if (ctx != null) {
-                        val snapshot = repository.getCurrentSnapshot(activeCfg.ipAddress, finalRouterName)
-                        com.example.data.local.RouterCacheManager.saveSnapshot(
-                            context = ctx,
-                            ipAddress = activeCfg.ipAddress,
-                            routerName = finalRouterName,
-                            resource = snapshot.resource,
-                            routerBoard = snapshot.routerBoard,
-                            cards = snapshot.cards,
-                            profiles = snapshot.profiles,
-                            activeUsers = snapshot.activeUsers,
-                            servers = snapshot.servers,
-                            nodes = snapshot.nodes,
-                            logs = snapshot.logs,
-                            ipBindings = snapshot.ipBindings
-                        )
-                        lastSnapshotSignature = com.example.data.local.RouterCacheManager.computeSnapshotSignature(snapshot)
-                        lastSnapshotSaveTimeMs = System.currentTimeMillis()
-                    }
+                    _toastEvent.emit("✅ تم ربط المايكروتك عبر المنصة وجلب كل البيانات وحفظها محلياً وسحابياً!")
                     startAutoRefresh()
+                    viewModelScope.launch {
+                        val qResult = taskQueueManager.processPendingTasks(repository)
+                        if (qResult.processedCount > 0) {
+                            _toastEvent.emit(qResult.message)
+                        }
+                    }
                 }
 
                 is BridgeAttemptOutcome.SuccessViaPlatformSession -> {
                     val snapshot = outcome.snapshot
+                    val endpointsJson = outcome.endpointMap.toJsonString()
+                    val nowTs = System.currentTimeMillis()
                     repository.restoreFromSnapshot(snapshot)
                     _currentConfig.value = RouterConnectionConfig(
                         name = snapshot.routerName,
                         ipAddress = snapshot.ipAddress,
+                        port = if (effectiveUrl.startsWith("https", ignoreCase = true)) 443 else 80,
                         username = portal.username,
-                        password = portal.password
+                        password = portal.password,
+                        useHttps = effectiveUrl.startsWith("https", ignoreCase = true)
                     )
+                    if (ctx != null) {
+                        com.example.data.local.WebPortalCacheManager.saveBridgeConfig(
+                            ctx,
+                            com.example.data.local.PlatformBridgeSavedConfig(
+                                platformHost = portalHost,
+                                routerHost = snapshot.ipAddress,
+                                apiPort = if (effectiveUrl.startsWith("https", ignoreCase = true)) 443 else 80,
+                                username = portal.username,
+                                password = portal.password,
+                                useHttps = effectiveUrl.startsWith("https", ignoreCase = true),
+                                endpointsJson = endpointsJson,
+                                authTokensJson = outcome.authTokensJson,
+                                cookieHeader = outcome.cookieHeader,
+                                connectionKind = "SESSION_EXTRACTED"
+                            )
+                        )
+                    }
+                    // Persist crawled batches, sessions, nodes & cards into Room + sync batches to Firestore
+                    if (outcome.batches.isNotEmpty()) {
+                        outcome.batches.forEach { batch ->
+                            database.appDao().insertBatch(batch)
+                            cloudSyncCoordinator?.pushBatchHistory(batch)
+                        }
+                    }
+                    if (outcome.sessions.isNotEmpty()) {
+                        database.appDao().insertOrUpdateSessions(outcome.sessions)
+                    }
+                    if (snapshot.nodes.isNotEmpty()) {
+                        val nodeEntities = snapshot.nodes.map {
+                            com.example.data.local.NetworkNodeEntity.fromNetworkNode(it, snapshot.ipAddress)
+                        }
+                        database.appDao().insertOrUpdateNetworkNodes(nodeEntities)
+                    }
+                    if (snapshot.cards.isNotEmpty()) {
+                        val existingCardsMap = database.appDao().getAllLocalCardsSync().associateBy { it.name }
+                        val cardEntities = snapshot.cards.mapNotNull { c ->
+                            val cleanName = c.name.trim()
+                            if (cleanName.isBlank()) return@mapNotNull null
+                            val prev = existingCardsMap[cleanName]
+                            com.example.data.local.LocalCardEntity.fromHotspotCard(
+                                card = c.copy(name = cleanName),
+                                existingCreatedTs = prev?.createdTimestamp,
+                                source = "platform_crawler"
+                            )
+                        }
+                        cardEntities.chunked(500).forEach { chunk ->
+                            database.appDao().insertOrUpdateLocalCards(chunk)
+                        }
+                    }
+
+                    val existingSaved = database.appDao().getSavedRouterByIp(snapshot.ipAddress)
+                    val savedEntity = SavedRouterEntity(
+                        id = existingSaved?.id ?: 0L,
+                        name = portal.serverName.ifBlank { snapshot.routerName },
+                        ipAddress = snapshot.ipAddress,
+                        port = if (effectiveUrl.startsWith("https", ignoreCase = true)) 443 else 80,
+                        username = portal.username,
+                        password = portal.password.ifBlank { existingSaved?.password.orEmpty() },
+                        useHttps = effectiveUrl.startsWith("https", ignoreCase = true),
+                        lastConnectedTime = nowTs,
+                        connectionKind = "SESSION_EXTRACTED",
+                        platformBaseUrl = effectiveUrl,
+                        platformEndpointsJson = endpointsJson,
+                        isPlatformMode = true,
+                        inventorySyncedAt = nowTs
+                    )
+                    val insertedId = database.appDao().insertSavedRouter(savedEntity)
+                    cloudSyncCoordinator?.pushSavedRouter(savedEntity.copy(id = insertedId))
+
                     val bridgeOrigin = PlatformBridgeOrigin(
                         serverName = portal.serverName.ifBlank { snapshot.routerName },
                         baseUrl = portal.url,
@@ -2146,35 +2453,31 @@ class MainViewModel(
                         isSyncing = false,
                         isFromCache = false,
                         isOffline = false,
-                        lastSyncTime = System.currentTimeMillis(),
+                        lastSyncTime = nowTs,
                         platformBridgeOrigin = bridgeOrigin
                     )
-                    if (ctx != null) {
-                        com.example.data.local.RouterCacheManager.saveSnapshot(
-                            context = ctx,
-                            ipAddress = snapshot.ipAddress,
-                            routerName = snapshot.routerName,
-                            resource = snapshot.resource,
-                            routerBoard = snapshot.routerBoard,
-                            cards = snapshot.cards,
-                            profiles = snapshot.profiles,
-                            activeUsers = snapshot.activeUsers,
-                            servers = snapshot.servers,
-                            nodes = snapshot.nodes,
-                            logs = snapshot.logs,
-                            ipBindings = snapshot.ipBindings
-                        )
-                        lastSnapshotSignature = com.example.data.local.RouterCacheManager.computeSnapshotSignature(snapshot)
-                        lastSnapshotSaveTimeMs = System.currentTimeMillis()
-                    }
+                    persistSnapshotLocalAndCloud(
+                        ctx = ctx,
+                        snapshot = snapshot,
+                        connectionKind = "SESSION_EXTRACTED",
+                        platformBaseUrl = effectiveUrl,
+                        platformEndpointsJson = endpointsJson
+                    )
                     recordSystemEvent(
-                        actionType = "جلب عبر المنصة",
+                        actionType = "جلب كل شيء",
                         targetType = "منصة وسيطة",
                         targetName = snapshot.routerName,
-                        description = "تم جلب (${outcome.summaryText}) من جلسة المنصة إلى النظام",
+                        description = "تم زحف وجلب (${outcome.summaryText}) من المنصة وحفظها محلياً وسحابياً",
                         status = "SUCCESS"
                     )
-                    _toastEvent.emit("✅ تم جلب بيانات المنصة للنظام: ${outcome.summaryText}")
+                    _toastEvent.emit("✅ تم جلب كل شيء للمشروع ومزامنته: ${outcome.summaryText}")
+                    startAutoRefresh()
+                    viewModelScope.launch {
+                        val qResult = taskQueueManager.processPendingTasks(repository)
+                        if (qResult.processedCount > 0) {
+                            _toastEvent.emit(qResult.message)
+                        }
+                    }
                 }
 
                 is BridgeAttemptOutcome.NeedsRouterDetails -> {
@@ -2255,8 +2558,13 @@ class MainViewModel(
         _fallbackWebPortalUrl.value = null
 
         val parsedHost = com.example.data.network.RouterConnectionParser.normalizeHostInput(config.ipAddress)
+        val normalizedHost = parsedHost.host.ifBlank { config.ipAddress.trim() }
+        if (!config.isDemoMode && !workspaceScope.value.isRouterAllowed(normalizedHost)) {
+            _toastEvent.tryEmit("🔒 هذا الراوتر ($normalizedHost) خارج نطاق الراوترات المصرح لك بالوصول إليها")
+            return
+        }
         val normalizedConfig = config.copy(
-            ipAddress = parsedHost.host.ifBlank { config.ipAddress.trim() },
+            ipAddress = normalizedHost,
             port = parsedHost.explicitPort ?: config.port,
             useHttps = parsedHost.inferredHttps ?: config.useHttps,
             preferredPath = parsedHost.rawPath ?: config.preferredPath,
@@ -2269,17 +2577,72 @@ class MainViewModel(
             targetContext?.let { NetworkUtils.registerContext(it) }
             _currentConfig.value = normalizedConfig
 
+            val savedRouter = if (!normalizedConfig.isDemoMode && normalizedConfig.ipAddress.isNotBlank()) {
+                database.appDao().getSavedRouterByIp(normalizedConfig.ipAddress)
+            } else {
+                null
+            }
+
             val isPrivateLanOrApiTarget = normalizedConfig.directApiOnly ||
                 com.example.data.network.RouterConnectionParser.isPrivateOrLocalIpv4(normalizedConfig.ipAddress) ||
                 normalizedConfig.port in listOf(8728, 8729)
 
             val cachedPortalMeta = if (!normalizedConfig.isDemoMode && targetContext != null && normalizedConfig.ipAddress.isNotBlank()) {
-                com.example.data.local.WebPortalCacheManager.loadMeta(targetContext, normalizedConfig.ipAddress)
+                com.example.data.local.WebPortalCacheManager.loadMeta(
+                    targetContext,
+                    savedRouter?.platformBaseUrl?.ifBlank { normalizedConfig.ipAddress } ?: normalizedConfig.ipAddress
+                )
             } else {
                 null
             }
 
-            // Immediate offline launch ONLY for non-API remote cloud portals (e.g. APlusWiFi) when device has no internet
+            // Unified seamless entry for synced custom platform sessions (SESSION_EXTRACTED)
+            if (!normalizedConfig.isDemoMode &&
+                !normalizedConfig.preferWebPortal &&
+                savedRouter?.connectionKind == "SESSION_EXTRACTED" &&
+                targetContext != null
+            ) {
+                val syncedSnap = com.example.data.local.RouterCacheManager.loadSnapshot(targetContext, savedRouter.ipAddress)
+                if (syncedSnap != null && !syncedSnap.isDemo) {
+                    val isOnline = NetworkUtils.isNetworkOnline(targetContext)
+                    repository.restoreFromSnapshot(syncedSnap)
+                    val platformUrl = savedRouter.platformBaseUrl.ifBlank { savedRouter.ipAddress }
+                    val origin = PlatformBridgeOrigin(
+                        serverName = savedRouter.name.ifBlank { syncedSnap.routerName },
+                        baseUrl = platformUrl,
+                        lastVisitedUrl = platformUrl,
+                        username = normalizedConfig.username.ifBlank { savedRouter.username },
+                        password = normalizedConfig.password.ifBlank { savedRouter.password },
+                        isAplusWifi = platformUrl.contains("apluswifi.com", ignoreCase = true),
+                        bridgeMethod = "SESSION_EXTRACTED"
+                    )
+                    _connectionState.value = ConnectionState.Connected(
+                        routerName = syncedSnap.routerName.ifBlank { savedRouter.name },
+                        ipAddress = syncedSnap.ipAddress,
+                        isDemo = false,
+                        isSyncing = isOnline,
+                        isFromCache = true,
+                        isOffline = !isOnline,
+                        lastSyncTime = syncedSnap.timestamp,
+                        offlineReason = if (!isOnline) "وضع التزامن المحلي (سيتم المزامنة عند توفر الشبكة)" else "",
+                        platformBridgeOrigin = origin
+                    )
+                    _toastEvent.emit(
+                        if (isOnline) {
+                            "✅ تم فتح (${savedRouter.name}) وجاري مزامنة أحدث التغييرات مع المنصة..."
+                        } else {
+                            "🟠 تم فتح النسخة المتزامنة من (${savedRouter.name}) أوفلاين"
+                        }
+                    )
+                    startAutoRefresh()
+                    if (isOnline) {
+                        refreshData(forceLiveRefresh = true)
+                    }
+                    return@launch
+                }
+            }
+
+            // Immediate offline launch for non-API remote portals when offline without native snapshot
             val isRemoteDomain = !com.example.data.network.RouterConnectionParser.isIpv4(normalizedConfig.ipAddress)
             if (!isPrivateLanOrApiTarget &&
                 isRemoteDomain &&
@@ -2334,6 +2697,22 @@ class MainViewModel(
                         activeCfg.name.ifBlank { "راوتر MikroTik" }
                     }
 
+                    val existing = if (!activeCfg.isDemoMode) {
+                        database.appDao().getSavedRouterByIp(activeCfg.ipAddress)
+                    } else null
+                    val bridgeOrigin = if (!activeCfg.isDemoMode && existing?.isPlatformMode == true && existing.platformBaseUrl.isNotBlank()) {
+                        PlatformBridgeOrigin(
+                            serverName = existing.name.ifBlank { finalRouterName },
+                            baseUrl = existing.platformBaseUrl,
+                            lastVisitedUrl = existing.platformBaseUrl,
+                            username = activeCfg.username,
+                            password = activeCfg.password,
+                            isAplusWifi = existing.platformBaseUrl.contains("apluswifi.com", ignoreCase = true),
+                            bridgeMethod = existing.connectionKind.ifBlank { "API_VIA_PLATFORM" }
+                        )
+                    } else null
+
+                    val nowTs = System.currentTimeMillis()
                     _connectionState.value = ConnectionState.Connected(
                         routerName = finalRouterName,
                         ipAddress = activeCfg.ipAddress,
@@ -2341,7 +2720,8 @@ class MainViewModel(
                         isSyncing = false,
                         isFromCache = false,
                         isOffline = false,
-                        lastSyncTime = System.currentTimeMillis()
+                        lastSyncTime = nowTs,
+                        platformBridgeOrigin = bridgeOrigin
                     )
                     if (!activeCfg.isDemoMode) {
                         recordSystemEvent(
@@ -2360,12 +2740,11 @@ class MainViewModel(
                     if (activeCfg.isDemoMode) {
                         _toastEvent.emit("تم الدخول في وضع العرض التفاعلي")
                     } else {
-                        _toastEvent.emit("✅ تم الاتصال بالراوتر وجلب البيانات بنجاح (المنفذ ${activeCfg.port})!")
+                        _toastEvent.emit("✅ تم الاتصال بالراوتر وجلب البيانات ومزامنتها بنجاح!")
                     }
 
-                    // Auto-save or update router in saved list using resolved working port/protocol
+                    // Auto-save or update router + full inventory in local Room & cloud Firestore
                     if (!activeCfg.isDemoMode) {
-                        val existing = database.appDao().getSavedRouterByIp(activeCfg.ipAddress)
                         val routerEntity = SavedRouterEntity(
                             id = existing?.id ?: 0,
                             name = finalRouterName,
@@ -2374,33 +2753,28 @@ class MainViewModel(
                             username = activeCfg.username,
                             password = if (activeCfg.password.isNotBlank()) activeCfg.password else (existing?.password ?: ""),
                             useHttps = activeCfg.useHttps,
-                            lastConnectedTime = System.currentTimeMillis()
+                            lastConnectedTime = nowTs,
+                            connectionKind = existing?.connectionKind ?: "AUTO_MIKROTIK",
+                            platformBaseUrl = existing?.platformBaseUrl ?: "",
+                            platformEndpointsJson = existing?.platformEndpointsJson ?: "",
+                            isPlatformMode = existing?.isPlatformMode ?: false,
+                            inventorySyncedAt = nowTs
                         )
                         val insertedRouterId = database.appDao().insertSavedRouter(routerEntity)
                         cloudSyncCoordinator?.pushSavedRouter(routerEntity.copy(id = insertedRouterId))
 
-                        // Clear any accidental stale WebPortal cache entry for this router and persist native cache snapshot
                         if (targetContext != null) {
                             com.example.data.local.WebPortalCacheManager.clearMeta(targetContext, activeCfg.ipAddress)
                             _latestCachedPortal.value = com.example.data.local.WebPortalCacheManager.getLatestCachedPortal(targetContext)
-                            val snapshot = repository.getCurrentSnapshot(activeCfg.ipAddress, finalRouterName)
-                            com.example.data.local.RouterCacheManager.saveSnapshot(
-                                context = targetContext,
-                                ipAddress = activeCfg.ipAddress,
-                                routerName = finalRouterName,
-                                resource = snapshot.resource,
-                                routerBoard = snapshot.routerBoard,
-                                cards = snapshot.cards,
-                                profiles = snapshot.profiles,
-                                activeUsers = snapshot.activeUsers,
-                                servers = snapshot.servers,
-                                nodes = snapshot.nodes,
-                                logs = snapshot.logs,
-                                ipBindings = snapshot.ipBindings
-                            )
-                            lastSnapshotSignature = com.example.data.local.RouterCacheManager.computeSnapshotSignature(snapshot)
-                            lastSnapshotSaveTimeMs = System.currentTimeMillis()
                         }
+                        val snapshot = repository.getCurrentSnapshot(activeCfg.ipAddress, finalRouterName)
+                        persistSnapshotLocalAndCloud(
+                            ctx = targetContext,
+                            snapshot = snapshot,
+                            connectionKind = routerEntity.connectionKind,
+                            platformBaseUrl = routerEntity.platformBaseUrl,
+                            platformEndpointsJson = routerEntity.platformEndpointsJson
+                        )
                     }
                     startAutoRefresh()
                     if (!activeCfg.isDemoMode) {
@@ -2431,6 +2805,7 @@ class MainViewModel(
                     } ?: cachedPortalMeta?.targetPathUrl
                     if (saveToFavorites && normalizedConfig.ipAddress.isNotBlank()) {
                         val existing = database.appDao().getSavedRouterByIp(normalizedConfig.ipAddress)
+                        val preservedKind = existing?.connectionKind?.takeIf { it != "AUTO_MIKROTIK" } ?: "WEB_PORTAL"
                         val webRouterEntity = SavedRouterEntity(
                             id = existing?.id ?: 0,
                             name = savedName,
@@ -2439,7 +2814,12 @@ class MainViewModel(
                             username = normalizedConfig.username,
                             password = if (normalizedConfig.password.isNotBlank()) normalizedConfig.password else (existing?.password ?: ""),
                             useHttps = outcome.useHttps,
-                            lastConnectedTime = System.currentTimeMillis()
+                            lastConnectedTime = System.currentTimeMillis(),
+                            connectionKind = preservedKind,
+                            platformBaseUrl = outcome.url,
+                            platformEndpointsJson = existing?.platformEndpointsJson ?: "",
+                            isPlatformMode = true,
+                            inventorySyncedAt = existing?.inventorySyncedAt ?: 0L
                         )
                         val insertedWebRouterId = database.appDao().insertSavedRouter(webRouterEntity)
                         cloudSyncCoordinator?.pushSavedRouter(webRouterEntity.copy(id = insertedWebRouterId))
@@ -2493,15 +2873,58 @@ class MainViewModel(
                     val error = outcome.message
                     _fallbackWebPortalUrl.value = outcome.fallbackPortalUrl
                     logApplicationError("CONNECT", error, "Host: ${normalizedConfig.ipAddress}")
-                    recordSystemEvent(
-                        actionType = "محاولة اتصال",
-                        targetType = "سيرفر",
-                        targetName = normalizedConfig.ipAddress,
-                        description = "تعذر الاتصال المباشر: $error",
-                        status = "FAILED"
-                    )
-                    if (!isPrivateLanOrApiTarget && cachedPortalMeta != null && !cachedPortalMeta.isMikroTikWebFig) {
-                        _toastEvent.emit("🟠 تعذر الاتصال المباشر — تم فتح آخر نسخة محفوظة من لوحة التحكم (وضع الأوفلاين).")
+
+                    // Unified automatic offline recovery: seamlessly load synced local/cloud inventory
+                    val offlineSnapshot = if (targetContext != null && !normalizedConfig.isDemoMode) {
+                        com.example.data.local.RouterCacheManager.loadSnapshot(targetContext, normalizedConfig.ipAddress)
+                            ?: savedRouter?.ipAddress?.takeIf { it.isNotBlank() }?.let {
+                                com.example.data.local.RouterCacheManager.loadSnapshot(targetContext, it)
+                            }
+                    } else null
+
+                    if (offlineSnapshot != null && !offlineSnapshot.isDemo) {
+                        repository.restoreFromSnapshot(offlineSnapshot)
+                        val origin = if (savedRouter?.isPlatformMode == true && savedRouter.platformBaseUrl.isNotBlank()) {
+                            PlatformBridgeOrigin(
+                                serverName = savedRouter.name,
+                                baseUrl = savedRouter.platformBaseUrl,
+                                lastVisitedUrl = savedRouter.platformBaseUrl,
+                                username = savedRouter.username,
+                                password = savedRouter.password.ifBlank { normalizedConfig.password },
+                                isAplusWifi = savedRouter.platformBaseUrl.contains("apluswifi.com", ignoreCase = true),
+                                bridgeMethod = savedRouter.connectionKind.ifBlank { "API_VIA_PLATFORM" }
+                            )
+                        } else null
+                        val offlineName = offlineSnapshot.routerName.ifBlank { normalizedConfig.name.ifBlank { offlineSnapshot.ipAddress } }
+                        _connectionState.value = ConnectionState.Connected(
+                            routerName = offlineName,
+                            ipAddress = offlineSnapshot.ipAddress,
+                            isDemo = false,
+                            isSyncing = false,
+                            isFromCache = true,
+                            isOffline = true,
+                            lastSyncTime = offlineSnapshot.timestamp,
+                            offlineReason = error,
+                            platformBridgeOrigin = origin
+                        )
+                        recordSystemEvent(
+                            actionType = "عمل متزامن أوفلاين",
+                            targetType = "راوتر",
+                            targetName = offlineName,
+                            description = "تعذر الوصول المباشر، تم فتح آخر نسخة متزامنة تلقائياً ($error)",
+                            status = "PENDING"
+                        )
+                        _toastEvent.emit("🟠 تعذر الاتصال المباشر — تم فتح النسخة المتزامنة من ($offlineName) وسيتم المزامنة تلقائياً عند العودة.")
+                        startAutoRefresh()
+                    } else if (!isPrivateLanOrApiTarget && cachedPortalMeta != null && !cachedPortalMeta.isMikroTikWebFig) {
+                        recordSystemEvent(
+                            actionType = "تصفح أوفلاين",
+                            targetType = "لوحة الويب",
+                            targetName = cachedPortalMeta.serverName.ifBlank { normalizedConfig.ipAddress },
+                            description = "تعذر الاتصال المباشر، تم فتح نسخة المنصة المحفوظة: $error",
+                            status = "PENDING"
+                        )
+                        _toastEvent.emit("🟠 تعذر الاتصال المباشر — تم فتح آخر نسخة محفوظة من لوحة التحكم.")
                         _connectionState.value = ConnectionState.WebPortal(
                             serverName = cachedPortalMeta.serverName.ifBlank { normalizedConfig.ipAddress },
                             url = cachedPortalMeta.lastVisitedUrl.ifBlank { cachedPortalMeta.baseUrl },
@@ -2516,6 +2939,13 @@ class MainViewModel(
                             lastSavedTime = cachedPortalMeta.lastSavedTime
                         )
                     } else {
+                        recordSystemEvent(
+                            actionType = "محاولة اتصال",
+                            targetType = "سيرفر",
+                            targetName = normalizedConfig.ipAddress,
+                            description = "تعذر الاتصال المباشر: $error",
+                            status = "FAILED"
+                        )
                         _connectionState.value = ConnectionState.Error(error)
                     }
                 }
@@ -2549,6 +2979,123 @@ class MainViewModel(
         _connectionState.value = ConnectionState.Disconnected
     }
 
+    private fun activeRouterIpKey(): String {
+        val conn = _connectionState.value as? ConnectionState.Connected
+        return conn?.ipAddress?.ifBlank { _currentConfig.value.ipAddress }
+            ?: _currentConfig.value.ipAddress
+    }
+
+    private fun isPlatformSessionMode(): Boolean {
+        val conn = _connectionState.value as? ConnectionState.Connected ?: return false
+        return conn.platformBridgeOrigin?.bridgeMethod == "SESSION_EXTRACTED"
+    }
+
+    private fun activeTaskTargetMode(): String {
+        return if (isPlatformSessionMode()) RouterTaskEntity.MODE_PLATFORM else RouterTaskEntity.MODE_API
+    }
+
+    private suspend fun syncActiveSnapshotLocalAndCloud() {
+        val conn = _connectionState.value as? ConnectionState.Connected ?: return
+        if (conn.isDemo || conn.ipAddress.isBlank()) return
+        val savedRouter = database.appDao().getSavedRouterByIp(conn.ipAddress)
+        val snap = repository.getCurrentSnapshot(conn.ipAddress, conn.routerName.ifBlank { conn.ipAddress })
+        persistSnapshotLocalAndCloud(
+            ctx = appContext,
+            snapshot = snap,
+            connectionKind = savedRouter?.connectionKind ?: conn.platformBridgeOrigin?.bridgeMethod ?: "AUTO_MIKROTIK",
+            platformBaseUrl = savedRouter?.platformBaseUrl ?: conn.platformBridgeOrigin?.baseUrl.orEmpty(),
+            platformEndpointsJson = savedRouter?.platformEndpointsJson.orEmpty()
+        )
+    }
+
+    private suspend fun executePlatformBridgeTaskNow(taskType: String, payloadJson: String): Result<Boolean> {
+        val conn = _connectionState.value as? ConnectionState.Connected
+            ?: return Result.failure(IllegalStateException("لا توجد جلسة نشطة"))
+        val origin = conn.platformBridgeOrigin
+        val routerIp = conn.ipAddress
+        val savedRouter = if (routerIp.isNotBlank()) database.appDao().getSavedRouterByIp(routerIp) else null
+        val baseUrl = origin?.baseUrl?.takeIf { it.isNotBlank() }
+            ?: savedRouter?.platformBaseUrl?.takeIf { it.isNotBlank() }
+            ?: return Result.failure(IllegalStateException("رابط المنصة غير متوفر"))
+        val savedBridge = appContext?.let { com.example.data.local.WebPortalCacheManager.loadBridgeConfig(it, baseUrl) }
+        val endpointsRaw = savedBridge?.endpointsJson?.ifBlank { null }
+            ?: savedRouter?.platformEndpointsJson.orEmpty()
+        val endpointMap = PlatformEndpointMap.fromJsonString(endpointsRaw)
+        return PlatformBridgeEngine.executePlatformMutation(
+            baseUrl = baseUrl,
+            endpointMap = endpointMap,
+            cookieHeader = savedBridge?.cookieHeader.orEmpty(),
+            authTokensJson = savedBridge?.authTokensJson.orEmpty(),
+            taskType = taskType,
+            payloadJson = payloadJson
+        )
+    }
+
+    private suspend fun refreshSessionExtractedPlatform(): Result<Boolean> {
+        val conn = _connectionState.value as? ConnectionState.Connected
+            ?: return Result.failure(IllegalStateException("غير متصل"))
+        val origin = conn.platformBridgeOrigin
+            ?: return Result.failure(IllegalStateException("لا توجد جلسة منصة"))
+        val ctx = appContext ?: return Result.failure(IllegalStateException("سياق التطبيق غير متاح"))
+        val savedRouter = if (conn.ipAddress.isNotBlank()) database.appDao().getSavedRouterByIp(conn.ipAddress) else null
+        val baseUrl = origin.baseUrl.ifBlank { savedRouter?.platformBaseUrl.orEmpty() }
+        if (baseUrl.isBlank()) {
+            return Result.failure(IllegalStateException("عنوان المنصة غير متاح"))
+        }
+        if (!NetworkUtils.isNetworkOnline(ctx)) {
+            return Result.failure(IllegalStateException("لا يوجد اتصال بالإنترنت"))
+        }
+        val savedBridge = com.example.data.local.WebPortalCacheManager.loadBridgeConfig(ctx, baseUrl)
+        val endpointMap = PlatformEndpointMap.fromJsonString(
+            savedBridge?.endpointsJson?.ifBlank { null } ?: savedRouter?.platformEndpointsJson.orEmpty()
+        )
+        val delta = PlatformBridgeEngine.pollPlatformDeltaSync(
+            baseUrl = baseUrl,
+            endpointMap = endpointMap,
+            cookieHeader = savedBridge?.cookieHeader.orEmpty(),
+            authTokensJson = savedBridge?.authTokensJson.orEmpty()
+        ) ?: return Result.failure(IllegalStateException("تعذر سحب تحديثات المنصة (قد يلزم تجديد الجلسة من المتصفح)"))
+
+        repository.mergePlatformDelta(
+            cards = delta.cards,
+            profiles = delta.profiles,
+            activeUsers = delta.activeUsers,
+            nodes = delta.nodes
+        )
+        if (delta.batches.isNotEmpty()) {
+            delta.batches.forEach { batch ->
+                database.appDao().insertBatch(batch)
+                cloudSyncCoordinator?.pushBatchHistory(batch)
+            }
+        }
+        if (delta.sessions.isNotEmpty()) {
+            database.appDao().insertOrUpdateSessions(delta.sessions)
+        }
+        if (delta.nodes.isNotEmpty()) {
+            database.appDao().insertOrUpdateNetworkNodes(
+                delta.nodes.map { com.example.data.local.NetworkNodeEntity.fromNetworkNode(it, conn.ipAddress) }
+            )
+        }
+        if (delta.cards.isNotEmpty()) {
+            val existingCardsMap = database.appDao().getAllLocalCardsSync().associateBy { it.name }
+            val entities = delta.cards.mapNotNull { c ->
+                val cleanName = c.name.trim()
+                if (cleanName.isBlank()) return@mapNotNull null
+                val prev = existingCardsMap[cleanName]
+                com.example.data.local.LocalCardEntity.fromHotspotCard(
+                    card = c.copy(name = cleanName),
+                    existingCreatedTs = prev?.createdTimestamp,
+                    source = "platform_crawler"
+                )
+            }
+            entities.chunked(500).forEach { chunk ->
+                database.appDao().insertOrUpdateLocalCards(chunk)
+            }
+        }
+        syncActiveSnapshotLocalAndCloud()
+        return Result.success(true)
+    }
+
     fun refreshData(
         forceLiveRefresh: Boolean = false,
         forceHistorySync: Boolean = false,
@@ -2558,19 +3105,15 @@ class MainViewModel(
         if (currentConn !is ConnectionState.Connected || currentConn.isSyncing) {
             return
         }
-        if (currentConn.platformBridgeOrigin?.bridgeMethod == "SESSION_EXTRACTED") {
-            if (notifyOnError) {
-                viewModelScope.launch {
-                    _toastEvent.emit("البيانات مستخلصة من جلسة المنصة — اضغط «العودة للمنصة» لتحديث الصفحة وإعادة الجلب.")
-                }
-            }
-            return
-        }
         viewModelScope.launch {
-            val res = repository.refreshData(
-                forceLiveRefresh = forceLiveRefresh,
-                forceHistorySync = forceHistorySync
-            )
+            val res = if (isPlatformSessionMode()) {
+                refreshSessionExtractedPlatform()
+            } else {
+                repository.refreshData(
+                    forceLiveRefresh = forceLiveRefresh,
+                    forceHistorySync = forceHistorySync
+                )
+            }
             val latestConn = _connectionState.value as? ConnectionState.Connected ?: return@launch
             if (res.isSuccess) {
                 consecutiveRefreshFailures = 0
@@ -2580,9 +3123,18 @@ class MainViewModel(
                     offlineReason = "",
                     lastSyncTime = System.currentTimeMillis()
                 )
+                if (!isPlatformSessionMode() && forceLiveRefresh) {
+                    syncActiveSnapshotLocalAndCloud()
+                }
+                if (pendingTasksCount.value > 0) {
+                    val qRes = taskQueueManager.processPendingTasks(repository)
+                    if (qRes.processedCount > 0 && notifyOnError) {
+                        _toastEvent.emit(qRes.message)
+                    }
+                }
                 triggerImmediateSync()
             } else if (notifyOnError) {
-                val err = res.exceptionOrNull()?.message ?: "تعذر التحديث من الراوتر"
+                val err = res.exceptionOrNull()?.message ?: "تعذر التحديث من السيرفر"
                 _toastEvent.emit("⚠️ $err")
             }
         }
@@ -2592,25 +3144,26 @@ class MainViewModel(
         viewModelScope.launch {
             val currentConn = _connectionState.value
             if (currentConn is ConnectionState.Connected) {
-                if (currentConn.platformBridgeOrigin?.bridgeMethod == "SESSION_EXTRACTED") {
-                    _toastEvent.emit("أنت متصل عبر جلسة المنصة — استخدم زر «العودة للمنصة» لتحديث البيانات مباشرة من الويب.")
-                    return@launch
-                }
                 _connectionState.value = currentConn.copy(isSyncing = true)
-                _toastEvent.emit("جاري محاولة الاتصال بالراوتر ومزامنة البيانات...")
-                val res = repository.refreshData(forceHistorySync = true)
+                _toastEvent.emit("جاري محاولة الاتصال ومزامنة البيانات...")
+                val res = if (isPlatformSessionMode()) {
+                    refreshSessionExtractedPlatform()
+                } else {
+                    repository.refreshData(forceHistorySync = true)
+                }
                 val latestConn = _connectionState.value as? ConnectionState.Connected ?: return@launch
                 if (res.isSuccess) {
                     consecutiveRefreshFailures = 0
                     _connectionState.value = latestConn.copy(
                         isSyncing = false,
                         isOffline = false,
+                        isFromCache = false,
                         offlineReason = "",
                         lastSyncTime = System.currentTimeMillis()
                     )
+                    syncActiveSnapshotLocalAndCloud()
                     triggerImmediateSync()
-                    _toastEvent.emit("✅ تم الاتصال بالراوتر بنجاح وتحديث كافة البيانات!")
-                    // Process pending tasks on successful reconnection
+                    _toastEvent.emit("✅ تمت المزامنة بنجاح وتحديث كافة البيانات!")
                     viewModelScope.launch {
                         val qResult = taskQueueManager.processPendingTasks(repository)
                         if (qResult.processedCount > 0) {
@@ -2618,14 +3171,14 @@ class MainViewModel(
                         }
                     }
                 } else {
-                    val err = res.exceptionOrNull()?.message ?: "الراوتر غير متاح حالياً"
+                    val err = res.exceptionOrNull()?.message ?: "السيرفر غير متاح حالياً"
                     logApplicationError("SYNC_RETRY", err, "IP: ${latestConn.ipAddress}")
                     _connectionState.value = latestConn.copy(
                         isSyncing = false,
                         isOffline = true,
                         offlineReason = err
                     )
-                    _toastEvent.emit("⚠️ تعذر الوصول للراوتر ($err) - البيانات المحفوظة محلياً متاحة ومحفوظة.")
+                    _toastEvent.emit("⚠️ تعذر الوصول ($err) - البيانات المحفوظة متاحة محلياً وسحابياً.")
                 }
             }
         }
@@ -2671,11 +3224,44 @@ class MainViewModel(
 
                 val currentConn = _connectionState.value
                 if (currentConn is ConnectionState.Connected) {
-                    if (currentConn.platformBridgeOrigin?.bridgeMethod == "SESSION_EXTRACTED") {
-                        withTimeoutOrNull(5000L) { immediateSyncSignal.first() }
-                    } else if (currentConn.isDemo) {
+                    if (currentConn.isDemo) {
                         repository.refreshData(forceLiveRefresh = true)
                         withTimeoutOrNull(1500L) { immediateSyncSignal.first() }
+                    } else if (currentConn.platformBridgeOrigin?.bridgeMethod == "SESSION_EXTRACTED") {
+                        val res = refreshSessionExtractedPlatform()
+                        val latestConn = _connectionState.value as? ConnectionState.Connected ?: continue
+                        if (res.isSuccess) {
+                            consecutiveRefreshFailures = 0
+                            if (latestConn.isOffline) {
+                                _connectionState.value = latestConn.copy(
+                                    isOffline = false,
+                                    isFromCache = false,
+                                    offlineReason = "",
+                                    lastSyncTime = System.currentTimeMillis()
+                                )
+                                _toastEvent.emit("✅ تم استعادة الاتصال بالمنصة وتحديث البيانات!")
+                                taskQueueManager.processPendingTasks(repository)
+                            } else {
+                                _connectionState.value = latestConn.copy(
+                                    isFromCache = false,
+                                    lastSyncTime = System.currentTimeMillis()
+                                )
+                                if (pendingTasksCount.value > 0) {
+                                    taskQueueManager.processPendingTasks(repository)
+                                }
+                            }
+                            withTimeoutOrNull(6500L) { immediateSyncSignal.first() }
+                        } else {
+                            consecutiveRefreshFailures++
+                            if (consecutiveRefreshFailures >= 2 && !latestConn.isOffline) {
+                                _connectionState.value = latestConn.copy(
+                                    isOffline = true,
+                                    offlineReason = res.exceptionOrNull()?.message ?: "تعذر الاتصال بالمنصة"
+                                )
+                            }
+                            val backoffMs = (2500L * consecutiveRefreshFailures).coerceAtMost(10_000L)
+                            withTimeoutOrNull(backoffMs) { immediateSyncSignal.first() }
+                        }
                     } else {
                         val res = repository.refreshData(forceLiveRefresh = true)
                         val latestConn = _connectionState.value as? ConnectionState.Connected ?: continue
@@ -2690,6 +3276,7 @@ class MainViewModel(
                                 )
                                 _toastEvent.emit("✅ تم استعادة الاتصال بالراوتر وتحديث البيانات بنجاح!")
                                 taskQueueManager.processPendingTasks(repository)
+                                syncActiveSnapshotLocalAndCloud()
                             } else {
                                 _connectionState.value = latestConn.copy(
                                     isFromCache = false,
@@ -2703,7 +3290,6 @@ class MainViewModel(
                             if (!_isHeartbeatScanning.value) {
                                 runHeartbeatCheck(appContext, silent = true)
                             }
-                            // Smart adaptive polling: fast when users/tasks active, lighter when idle, immediate wakeup on any command
                             val adaptiveDelayMs = if (repository.activeUsers.value.isNotEmpty() || pendingTasksCount.value > 0) {
                                 3500L
                             } else {
@@ -2712,7 +3298,6 @@ class MainViewModel(
                             withTimeoutOrNull(adaptiveDelayMs) { immediateSyncSignal.first() }
                         } else {
                             consecutiveRefreshFailures++
-                            // Require 2 consecutive failures before marking offline to avoid single-packet flapping
                             if (consecutiveRefreshFailures >= 2 && !latestConn.isOffline) {
                                 val err = res.exceptionOrNull()?.message ?: "انقطاع مؤقت في الاتصال بالراوتر"
                                 _connectionState.value = latestConn.copy(
@@ -2720,7 +3305,6 @@ class MainViewModel(
                                     offlineReason = err
                                 )
                             }
-                            // Adaptive backoff when router is unreachable; woken immediately upon reconnect/action
                             val backoffMs = (1500L * consecutiveRefreshFailures).coerceAtMost(8000L)
                             withTimeoutOrNull(backoffMs) { immediateSyncSignal.first() }
                         }
@@ -2738,14 +3322,34 @@ class MainViewModel(
     }
 
     fun kickUser(user: HotspotActiveUser) {
+        if (!checkPermissionOrToast(WorkspacePermission.KICK_USERS, "لا تملك صلاحية فصل المتصلين")) return
         viewModelScope.launch {
-            val result = executeRouterMutationWithImmediateSync { repository.kickUser(user) }
+            val routerIp = activeRouterIpKey()
+            val mode = activeTaskTargetMode()
+            repository.removeLocalActiveUser(user.id, user.user)
+            val result = executeRouterMutationWithImmediateSync {
+                if (isPlatformSessionMode()) {
+                    val taskPayload = RouterTaskEntity.createKickUserTask(user.id, user.user, user.address, user.macAddress, routerIp, mode).payloadJson
+                    executePlatformBridgeTaskNow(RouterTaskEntity.TYPE_KICK_USER, taskPayload)
+                } else {
+                    repository.kickUser(user)
+                }
+            }
             if (result.isSuccess) {
-                recordSystemEvent("طرد", "جلسة", user.user, "تم فصل وقطع اتصال المستخدم (${user.user}) من الراوتر", "WARNING", "الآيبي: ${user.address}, الماك: ${user.macAddress}, وقت الاتصال: ${user.uptime}")
+                syncActiveSnapshotLocalAndCloud()
+                recordSystemEvent("طرد", "جلسة", user.user, "تم فصل وقطع اتصال المستخدم (${user.user}) بنجاح", "WARNING", "الآيبي: ${user.address}, الماك: ${user.macAddress}, وقت الاتصال: ${user.uptime}")
                 _toastEvent.emit("تم قطع اتصال المستخدم: ${user.user}")
             } else {
-                recordSystemEvent("طرد", "جلسة", user.user, "فشل قطع اتصال المستخدم (${user.user})", "FAILED", result.exceptionOrNull()?.message ?: "")
-                _toastEvent.emit("تعذر قطع اتصال المستخدم: ${result.exceptionOrNull()?.message}")
+                val errorMsg = result.exceptionOrNull()?.message.orEmpty()
+                if (isPermanentRouterRejection(errorMsg)) {
+                    recordSystemEvent("طرد", "جلسة", user.user, "رفض السيرفر قطع اتصال المستخدم: $errorMsg", "FAILED", errorMsg)
+                    _toastEvent.emit("❌ $errorMsg")
+                } else {
+                    taskQueueManager.enqueueKickUser(user, routerIp, mode)
+                    syncActiveSnapshotLocalAndCloud()
+                    recordSystemEvent("طابور العمليات", "جلسة", user.user, "تم حفظ أمر قطع الاتصال محلياً وسيُنفذ عند عودة الشبكة.", "PENDING", errorMsg)
+                    _toastEvent.emit("تم فصل الجلسة محلياً وإضافتها لطابور المزامنة")
+                }
             }
         }
     }
@@ -2766,74 +3370,105 @@ class MainViewModel(
     }
 
     fun deleteCard(cardId: String, cardName: String = "") {
+        if (!checkPermissionOrToast(WorkspacePermission.MANAGE_CARDS, "لا تملك صلاحية حذف الكروت")) return
         viewModelScope.launch {
+            val routerIp = activeRouterIpKey()
+            val mode = activeTaskTargetMode()
             val existingCard = cards.value.find { it.id == cardId || (cardName.isNotBlank() && it.name == cardName) }
             val targetName = cardName.trim().ifBlank { existingCard?.name.orEmpty() }
-            // Instant optimistic deletion from UI
             repository.deleteLocalCard(cardId, targetName)
-            val result = executeRouterMutationWithImmediateSync { repository.deleteCard(cardId, targetName) }
+            val result = executeRouterMutationWithImmediateSync {
+                if (isPlatformSessionMode()) {
+                    val payload = RouterTaskEntity.createDeleteTask(cardId, targetName, routerIp, mode).payloadJson
+                    executePlatformBridgeTaskNow(RouterTaskEntity.TYPE_DELETE_CARD, payload)
+                } else {
+                    repository.deleteCard(cardId, targetName)
+                }
+            }
             if (result.isSuccess) {
-                recordSystemEvent("حذف", "كرت", targetName.ifBlank { cardId }, "تم حذف الكرت (${targetName.ifBlank { cardId }}) من الراوتر وقاعدة البيانات بنجاح", "SUCCESS")
+                if (targetName.isNotBlank()) {
+                    try { database.appDao().deleteLocalCardByName(targetName) } catch (_: Exception) {}
+                }
+                syncActiveSnapshotLocalAndCloud()
+                recordSystemEvent("حذف", "كرت", targetName.ifBlank { cardId }, "تم حذف الكرت (${targetName.ifBlank { cardId }}) والمزامنة بنجاح", "SUCCESS")
                 _toastEvent.emit("تم حذف الكرت بنجاح")
             } else {
                 val errorMsg = result.exceptionOrNull()?.message.orEmpty()
                 if (isPermanentRouterRejection(errorMsg)) {
                     existingCard?.let { repository.restoreLocalCard(it) }
-                    recordSystemEvent("حذف", "كرت", targetName.ifBlank { cardId }, "رفض الراوتر حذف الكرت: $errorMsg", "FAILED", errorMsg)
-                    _toastEvent.emit("❌ رفض الراوتر حذف الكرت: $errorMsg")
+                    recordSystemEvent("حذف", "كرت", targetName.ifBlank { cardId }, "رفض السيرفر حذف الكرت: $errorMsg", "FAILED", errorMsg)
+                    _toastEvent.emit("❌ رفض حذف الكرت: $errorMsg")
                 } else {
-                    // Enqueue in Task Queue for offline retry with Exponential Backoff
-                    taskQueueManager.enqueueDeleteCard(cardId, targetName)
-                    // Optimistically remove from local database so it doesn't bounce back in the UI
+                    taskQueueManager.enqueueDeleteCard(cardId, targetName, routerIp, mode)
                     if (targetName.isNotBlank()) {
                         try { database.appDao().deleteLocalCardByName(targetName) } catch (_: Exception) {}
                     }
-                    recordSystemEvent("طابور العمليات", "كرت", targetName.ifBlank { cardId }, "تم حفظ أمر حذف الكرت محلياً وسيتم تنفيذه على الراوتر تلقائياً عند استعادة الاتصال.", "PENDING", errorMsg)
-                    _toastEvent.emit("تم حفظ الحذف محلياً وسيتم تنفيذه على الراوتر تلقائياً عند الاتصال (طابور العمليات)")
+                    syncActiveSnapshotLocalAndCloud()
+                    recordSystemEvent("طابور العمليات", "كرت", targetName.ifBlank { cardId }, "تم حفظ أمر حذف الكرت محلياً وسيتم تنفيذه تلقائياً عند استعادة الاتصال.", "PENDING", errorMsg)
+                    _toastEvent.emit("تم حفظ الحذف محلياً وسيُنفذ تلقائياً عند عودة الاتصال (طابور المزامنة)")
                 }
             }
         }
     }
 
     fun reactivateCard(card: HotspotCard) {
+        if (!checkPermissionOrToast(WorkspacePermission.MANAGE_CARDS, "لا تملك صلاحية إعادة تفعيل الكروت")) return
         viewModelScope.launch {
-            // 1. Instant optimistic update
+            val routerIp = activeRouterIpKey()
+            val mode = activeTaskTargetMode()
             val resetCard = card.copy(uptime = "0s", bytesIn = 0L, bytesOut = 0L, disabled = false)
             repository.updateLocalCard(resetCard)
             repository.upsertLocalCardPreservingTimestamp(resetCard)
 
-            // 2. Execute on router then trigger immediate live sync
-            val result = executeRouterMutationWithImmediateSync { repository.reactivateCard(card) }
+            val result = executeRouterMutationWithImmediateSync {
+                if (isPlatformSessionMode()) {
+                    val payload = RouterTaskEntity.createReactivateTask(card, routerIp, mode).payloadJson
+                    executePlatformBridgeTaskNow(RouterTaskEntity.TYPE_REACTIVATE_CARD, payload)
+                } else {
+                    repository.reactivateCard(card)
+                }
+            }
             if (result.isSuccess) {
-                recordSystemEvent("تعديل", "كرت", card.name, "تمت إعادة تفعيل وتصفير عدادات استهلاك الكرت (${card.name}) في الراوتر", "SUCCESS")
+                syncActiveSnapshotLocalAndCloud()
+                recordSystemEvent("تعديل", "كرت", card.name, "تمت إعادة تفعيل وتصفير عدادات الكرت (${card.name}) والمزامنة", "SUCCESS")
                 _toastEvent.emit("تمت إعادة تفعيل وتصفير عدادات الكرت (${card.name}) بنجاح!")
             } else {
                 val errorMsg = result.exceptionOrNull()?.message.orEmpty()
                 if (isPermanentRouterRejection(errorMsg)) {
                     repository.updateLocalCard(card)
                     repository.upsertLocalCardPreservingTimestamp(card)
-                    recordSystemEvent("تعديل", "كرت", card.name, "رفض الراوتر إعادة تفعيل الكرت: $errorMsg", "FAILED", errorMsg)
-                    _toastEvent.emit("❌ رفض الراوتر إعادة التفعيل: $errorMsg")
+                    recordSystemEvent("تعديل", "كرت", card.name, "رفض السيرفر إعادة تفعيل الكرت: $errorMsg", "FAILED", errorMsg)
+                    _toastEvent.emit("❌ رفض إعادة التفعيل: $errorMsg")
                 } else {
-                    taskQueueManager.enqueueReactivateCard(card)
-                    recordSystemEvent("طابور العمليات", "كرت", card.name, "تم حفظ إعادة التفعيل محلياً وسيتم تنفيذها على الراوتر فور استعادة الاتصال.", "PENDING", errorMsg)
-                    _toastEvent.emit("تم حفظ إعادة التفعيل محلياً وسيتم تنفيذها على الراوتر فور استعادة الاتصال (طابور العمليات)")
+                    taskQueueManager.enqueueReactivateCard(card, routerIp, mode)
+                    syncActiveSnapshotLocalAndCloud()
+                    recordSystemEvent("طابور العمليات", "كرت", card.name, "تم حفظ إعادة التفعيل محلياً وسيتم تنفيذها تلقائياً عند الاتصال.", "PENDING", errorMsg)
+                    _toastEvent.emit("تم حفظ إعادة التفعيل محلياً وسيتم تنفيذها فور الاتصال (طابور المزامنة)")
                 }
             }
         }
     }
 
     fun updateCard(updatedCard: HotspotCard) {
+        if (!checkPermissionOrToast(WorkspacePermission.MANAGE_CARDS, "لا تملك صلاحية تعديل الكروت")) return
         viewModelScope.launch {
+            val routerIp = activeRouterIpKey()
+            val mode = activeTaskTargetMode()
             val previousCard = cards.value.find { it.id == updatedCard.id || it.name == updatedCard.name }
-            // 1. Instant optimistic update
             repository.updateLocalCard(updatedCard)
             repository.upsertLocalCardPreservingTimestamp(updatedCard)
 
-            // 2. Execute on router then trigger immediate live sync
-            val result = executeRouterMutationWithImmediateSync { repository.updateCard(updatedCard) }
+            val result = executeRouterMutationWithImmediateSync {
+                if (isPlatformSessionMode()) {
+                    val payload = RouterTaskEntity.createEditTask(updatedCard, routerIp, mode).payloadJson
+                    executePlatformBridgeTaskNow(RouterTaskEntity.TYPE_EDIT_CARD, payload)
+                } else {
+                    repository.updateCard(updatedCard)
+                }
+            }
             if (result.isSuccess) {
-                recordSystemEvent("تعديل", "كرت", updatedCard.name, "تم تحديث بيانات وإعدادات الكرت (${updatedCard.name}) في الراوتر", "SUCCESS", "الباقة: ${updatedCard.profile}, التعليق: ${updatedCard.comment}")
+                syncActiveSnapshotLocalAndCloud()
+                recordSystemEvent("تعديل", "كرت", updatedCard.name, "تم تحديث بيانات وإعدادات الكرت (${updatedCard.name}) والمزامنة", "SUCCESS", "الباقة: ${updatedCard.profile}, التعليق: ${updatedCard.comment}")
                 _toastEvent.emit("تم تحديث بيانات الكرت (${updatedCard.name}) بنجاح")
             } else {
                 val errorMsg = result.exceptionOrNull()?.message.orEmpty()
@@ -2842,34 +3477,44 @@ class MainViewModel(
                         repository.updateLocalCard(it)
                         repository.upsertLocalCardPreservingTimestamp(it)
                     }
-                    recordSystemEvent("تعديل", "كرت", updatedCard.name, "رفض الراوتر تعديل الكرت: $errorMsg", "FAILED", errorMsg)
-                    _toastEvent.emit("❌ رفض الراوتر تعديل الكرت: $errorMsg")
+                    recordSystemEvent("تعديل", "كرت", updatedCard.name, "رفض السيرفر تعديل الكرت: $errorMsg", "FAILED", errorMsg)
+                    _toastEvent.emit("❌ رفض تعديل الكرت: $errorMsg")
                 } else {
-                    taskQueueManager.enqueueEditCard(updatedCard)
-                    recordSystemEvent("طابور العمليات", "كرت", updatedCard.name, "تم حفظ تعديل الكرت محلياً وسيتم إرساله للراوتر فور استعادة الاتصال.", "PENDING", errorMsg)
-                    _toastEvent.emit("تم حفظ التعديل محلياً وسيتم إرساله للراوتر فور استعادة الاتصال (طابور العمليات)")
+                    taskQueueManager.enqueueEditCard(updatedCard, routerIp, mode)
+                    syncActiveSnapshotLocalAndCloud()
+                    recordSystemEvent("طابور العمليات", "كرت", updatedCard.name, "تم حفظ تعديل الكرت محلياً وسيتم إرساله تلقائياً عند الاتصال.", "PENDING", errorMsg)
+                    _toastEvent.emit("تم حفظ التعديل محلياً وسيتم مزامنته عند الاتصال (طابور المزامنة)")
                 }
             }
         }
     }
 
     fun toggleCardDisabled(cardId: String, currentDisabled: Boolean) {
+        if (!checkPermissionOrToast(WorkspacePermission.MANAGE_CARDS, "لا تملك صلاحية إيقاف أو تشغيل الكروت")) return
         viewModelScope.launch {
+            val routerIp = activeRouterIpKey()
+            val mode = activeTaskTargetMode()
             val targetDisabled = !currentDisabled
             val targetCard = cards.value.find { it.id == cardId }
             val targetName = targetCard?.name.orEmpty()
 
-            // 1. Instant optimistic update
             if (targetCard != null) {
                 val updated = targetCard.copy(disabled = targetDisabled)
                 repository.updateLocalCard(updated)
                 repository.upsertLocalCardPreservingTimestamp(updated)
             }
 
-            // 2. Execute on router then trigger immediate live sync
-            val result = executeRouterMutationWithImmediateSync { repository.toggleCardDisabled(cardId, currentDisabled, targetName) }
+            val result = executeRouterMutationWithImmediateSync {
+                if (isPlatformSessionMode()) {
+                    val payload = RouterTaskEntity.createToggleTask(cardId, targetName, targetDisabled, routerIp, mode).payloadJson
+                    executePlatformBridgeTaskNow(RouterTaskEntity.TYPE_TOGGLE_CARD, payload)
+                } else {
+                    repository.toggleCardDisabled(cardId, currentDisabled, targetName)
+                }
+            }
             if (result.isSuccess) {
-                val actionDesc = if (targetDisabled) "تم إيقاف وتعطيل الكرت (${targetName.ifBlank { cardId }}) عن العمل في الراوتر" else "تم تفعيل وتشغيل الكرت (${targetName.ifBlank { cardId }}) في الراوتر"
+                syncActiveSnapshotLocalAndCloud()
+                val actionDesc = if (targetDisabled) "تم إيقاف وتعطيل الكرت (${targetName.ifBlank { cardId }})" else "تم تفعيل وتشغيل الكرت (${targetName.ifBlank { cardId }})"
                 recordSystemEvent("تعديل", "كرت", targetName.ifBlank { cardId }, actionDesc, "SUCCESS")
                 _toastEvent.emit(if (targetDisabled) "تم إيقاف الكرت" else "تم تفعيل الكرت")
             } else {
@@ -2879,12 +3524,13 @@ class MainViewModel(
                         repository.updateLocalCard(it)
                         repository.upsertLocalCardPreservingTimestamp(it)
                     }
-                    recordSystemEvent("تعديل", "كرت", targetName.ifBlank { cardId }, "رفض الراوتر تغيير حالة الكرت: $errorMsg", "FAILED", errorMsg)
-                    _toastEvent.emit("❌ رفض الراوتر تغيير الحالة: $errorMsg")
+                    recordSystemEvent("تعديل", "كرت", targetName.ifBlank { cardId }, "رفض تغيير حالة الكرت: $errorMsg", "FAILED", errorMsg)
+                    _toastEvent.emit("❌ رفض تغيير الحالة: $errorMsg")
                 } else {
-                    taskQueueManager.enqueueToggleDisabled(cardId, targetName, targetDisabled)
-                    recordSystemEvent("طابور العمليات", "كرت", targetName.ifBlank { cardId }, "تم حفظ تغيير الحالة محلياً وسيتم تنفيذها على الراوتر فور استعادة الاتصال.", "PENDING", errorMsg)
-                    _toastEvent.emit(if (targetDisabled) "تم حفظ إيقاف الكرت محلياً (طابور العمليات)" else "تم حفظ تفعيل الكرت محلياً (طابور العمليات)")
+                    taskQueueManager.enqueueToggleDisabled(cardId, targetName, targetDisabled, routerIp, mode)
+                    syncActiveSnapshotLocalAndCloud()
+                    recordSystemEvent("طابور العمليات", "كرت", targetName.ifBlank { cardId }, "تم حفظ تغيير الحالة محلياً وسيتم تنفيذها تلقائياً عند الاتصال.", "PENDING", errorMsg)
+                    _toastEvent.emit(if (targetDisabled) "تم حفظ إيقاف الكرت محلياً (طابور المزامنة)" else "تم حفظ تفعيل الكرت محلياً (طابور المزامنة)")
                 }
             }
         }
@@ -2893,6 +3539,7 @@ class MainViewModel(
     private var lastBatchTimestamp = 0L
 
     fun generateBatch(config: BatchGenerationConfig) {
+        if (!checkPermissionOrToast(WorkspacePermission.GENERATE_BATCH, "لا تملك صلاحية توليد دفعات الكروت")) return
         viewModelScope.launch {
             val result = executeRouterMutationWithImmediateSync { repository.generateBatch(config, database.appDao()) }
             if (result.isSuccess) {
@@ -2902,7 +3549,7 @@ class MainViewModel(
                 val failureReasons = batchResult?.failureReasons.orEmpty()
 
                 val batchName = config.batchComment.ifBlank { "دفعة ${cards.size} كروت" }
-                
+
                 if (failedCards.isEmpty()) {
                     recordSystemEvent("إضافة", "دفعة كروت", batchName, "تم توليد وتفعيل جميع الكروت (${cards.size} كرت) للباقة (${config.profile}) في الراوتر", "SUCCESS", "عدد الكروت: ${cards.size}, الباقة: ${config.profile}, البادئة: ${config.prefix}")
                     _toastEvent.emit("تم توليد وتفعيل جميع الكروت (${cards.size} كرت) في الراوتر بنجاح!")
@@ -2913,7 +3560,6 @@ class MainViewModel(
                 }
 
                 if (cards.isNotEmpty()) {
-                    // Save batch history with all generated card names for independent group separation & tracking
                     val jsonArr = JSONArray()
                     cards.forEach { jsonArr.put(it.name) }
                     val nowTs = System.currentTimeMillis()
@@ -2932,12 +3578,10 @@ class MainViewModel(
                     database.appDao().insertBatch(batchEntity)
                     cloudSyncCoordinator?.pushBatchHistory(batchEntity)
 
-                    // If assigned to a POS Agent, save assignments
                     if (config.posAgentId > 0 && config.posAgentName.isNotBlank()) {
                         val priceNum = parseBatchPriceValue(config.price).takeIf { it > 0.0 } ?: 0.0
                         val assignments = cards.map { card ->
                             val assignAt = System.currentTimeMillis()
-
                             PosCardAssignmentEntity(
                                 agentId = config.posAgentId,
                                 agentName = config.posAgentName,
@@ -2955,11 +3599,10 @@ class MainViewModel(
                         _toastEvent.emit("تم تخصيص وتسليم ${cards.size} كرت لنقطة (${config.posAgentName}) بنجاح!")
                     }
 
-                    // Set printable cards for instant preview
+                    syncActiveSnapshotLocalAndCloud()
                     _printableCards.value = cards
                     _selectedPrintableBatchKey.value = batchId
 
-                    // Ensure the newly generated batch is immediately visible in CardsScreen
                     if (_cardFilter.value != CardFilter.ALL &&
                         _cardFilter.value != CardFilter.BATCHES &&
                         _cardFilter.value != CardFilter.UNUSED
@@ -2975,15 +3618,28 @@ class MainViewModel(
     }
 
     fun addSingleCard(card: HotspotCard, posAgentId: Long = 0L, posAgentName: String = "", discountPercent: Double = 0.0) {
+        if (!checkPermissionOrToast(WorkspacePermission.SELL_CARDS, "لا تملك صلاحية إضافة أو تفعيل الكروت")) return
         viewModelScope.launch {
-            _toastEvent.emit("جاري الاتصال بالراوتر والتحقق من باقة User Manager...")
-            val result = executeRouterMutationWithImmediateSync { repository.addSingleCard(card) }
+            val routerIp = activeRouterIpKey()
+            val mode = activeTaskTargetMode()
+            _toastEvent.emit("جاري إنشاء وتفعيل الكرت ومزامنته...")
+            val result = executeRouterMutationWithImmediateSync {
+                if (isPlatformSessionMode()) {
+                    val payload = RouterTaskEntity.createAddCardTask(card, routerIp, mode).payloadJson
+                    executePlatformBridgeTaskNow(RouterTaskEntity.TYPE_CREATE_CARD, payload)
+                } else {
+                    repository.addSingleCard(card)
+                }
+            }
             if (result.isSuccess) {
+                repository.restoreLocalCard(card)
+                repository.upsertLocalCardPreservingTimestamp(card)
+                syncActiveSnapshotLocalAndCloud()
                 recordSystemEvent(
                     "إضافة وتفعيل",
                     "كرت",
                     card.name,
-                    "تم إنشاء المستخدم وربط الباقة (${card.profile}) وتفعيل الكرت بنجاح في راوتر ميكروتك",
+                    "تم إنشاء المستخدم وربط الباقة (${card.profile}) وتفعيل الكرت بنجاح",
                     "SUCCESS",
                     "الباقة: ${card.profile}, كلمة المرور: ${card.password}, النظام: ${card.systemLabelAr}"
                 )
@@ -3001,29 +3657,32 @@ class MainViewModel(
                         isSold = false
                     )
                     database.appDao().insertCardAssignments(listOf(assignment))
+                    cloudSyncCoordinator?.pushPosAssignments(listOf(assignment))
                     _toastEvent.emit("✅ تم إنشاء وتفعيل الكرت (${card.name}) وتخصيصه لنقطة ($posAgentName) بنجاح!")
                 } else {
                     _toastEvent.emit("✅ تم إنشاء الكرت (${card.name}) وربط باقة (${card.profile}) وتفعيله بنجاح!")
                 }
             } else {
                 val err = result.exceptionOrNull()?.message.orEmpty()
-                val friendlyMessage = when {
-                    err.contains("Read timed out", ignoreCase = true) || err.contains("Timeout", ignoreCase = true) -> {
-                        "⚠️ تأخر رد الراوتر أثناء تفعيل الباقة. قام النظام بالتحقق التلقائي لمنع التكرار، يرجى تحديث قائمة الكروت للتحقق."
+                val shouldQueueOffline = !isPermanentRouterRejection(err) &&
+                    !err.contains("already exists", ignoreCase = true) &&
+                    !err.contains("الباقة المحددة", ignoreCase = true)
+                if (shouldQueueOffline) {
+                    repository.restoreLocalCard(card)
+                    repository.upsertLocalCardPreservingTimestamp(card)
+                    taskQueueManager.enqueueAddCard(card, routerIp, mode)
+                    syncActiveSnapshotLocalAndCloud()
+                    recordSystemEvent("طابور العمليات", "كرت", card.name, "تم حفظ إضافة الكرت محلياً وسيتم تنفيذه ومزامنته فور استعادة الاتصال.", "PENDING", err)
+                    _toastEvent.emit("تم حفظ الكرت (${card.name}) محلياً وإضافته لطابور المزامنة التلقائية")
+                } else {
+                    val friendlyMessage = when {
+                        err.contains("already exists", ignoreCase = true) ->
+                            "⚠️ الكرت (${card.name}) موجود مسبقاً في السيرفر."
+                        else -> "❌ فشل إضافة الكرت: $err"
                     }
-                    err.contains("already exists", ignoreCase = true) -> {
-                        "⚠️ الكرت (${card.name}) موجود مسبقاً في السيرفر. تم تحديث حالته."
-                    }
-                    err.contains("الباقة المحددة", ignoreCase = true) -> {
-                        "❌ فشل العملية: $err"
-                    }
-                    err.contains("الاتصال", ignoreCase = true) -> {
-                        "❌ تعذر الوصول للراوتر: يرجى فحص الاتصال بالشبكة وإعدادات المنفذ."
-                    }
-                    else -> "❌ فشل إضافة الكرت: $err"
+                    recordSystemEvent("إضافة", "كرت", card.name, friendlyMessage, "FAILED", err)
+                    _toastEvent.emit(friendlyMessage)
                 }
-                recordSystemEvent("إضافة", "كرت", card.name, friendlyMessage, "FAILED", err)
-                _toastEvent.emit(friendlyMessage)
             }
         }
     }
@@ -3032,6 +3691,7 @@ class MainViewModel(
     // POS Agent Operations
     // ==========================================
     fun addPosAgent(agent: PosAgentEntity) {
+        if (!checkPermissionOrToast(WorkspacePermission.MANAGE_POS, "لا تملك صلاحية إدارة الموزعين")) return
         viewModelScope.launch {
             val insertedId = database.appDao().insertPosAgent(agent)
             cloudSyncCoordinator?.pushPosAgent(agent.copy(id = insertedId))
@@ -3041,6 +3701,7 @@ class MainViewModel(
     }
 
     fun updatePosAgent(agent: PosAgentEntity) {
+        if (!checkPermissionOrToast(WorkspacePermission.MANAGE_POS, "لا تملك صلاحية تعديل الموزعين")) return
         viewModelScope.launch {
             val updatedId = database.appDao().insertPosAgent(agent)
             cloudSyncCoordinator?.pushPosAgent(agent.copy(id = if (agent.id > 0L) agent.id else updatedId))
@@ -3050,6 +3711,7 @@ class MainViewModel(
     }
 
     fun deletePosAgent(agentId: Long) {
+        if (!checkPermissionOrToast(WorkspacePermission.MANAGE_POS, "لا تملك صلاحية حذف الموزعين")) return
         viewModelScope.launch {
             val agentName = posAgents.value.firstOrNull { it.id == agentId }?.name ?: "#$agentId"
             database.appDao().deletePosAgent(agentId)
@@ -3061,6 +3723,7 @@ class MainViewModel(
     }
 
     fun recordPosPayment(agentId: Long, agentName: String, amount: Double, note: String) {
+        if (!checkPermissionOrToast(WorkspacePermission.MANAGE_POS, "لا تملك صلاحية تسجيل سندات القبض")) return
         viewModelScope.launch {
             val timestamp = System.currentTimeMillis()
             val payment = PosPaymentEntity(
@@ -3078,6 +3741,7 @@ class MainViewModel(
     }
 
     fun deletePosPayment(paymentId: Long) {
+        if (!checkPermissionOrToast(WorkspacePermission.MANAGE_POS, "لا تملك صلاحية حذف السندات")) return
         viewModelScope.launch {
             database.appDao().deletePosPayment(paymentId)
             cloudSyncCoordinator?.deletePosPayment(paymentId)
@@ -3093,6 +3757,7 @@ class MainViewModel(
         discountPercent: Double,
         batchId: String = ""
     ) {
+        if (!checkPermissionOrToast(WorkspacePermission.MANAGE_POS, "لا تملك صلاحية تخصيص الكروت للموزعين")) return
         viewModelScope.launch {
             val assignments = cardsToAssign.map { card ->
                 val priceNum = parseBatchPriceValue(card.price).takeIf { it > 0.0 } ?: 0.0
@@ -3116,40 +3781,112 @@ class MainViewModel(
     }
 
     fun createProfile(profile: HotspotProfile) {
+        if (!checkPermissionOrToast(WorkspacePermission.MANAGE_PROFILES, "لا تملك صلاحية إنشاء باقات")) return
         viewModelScope.launch {
-            val res = executeRouterMutationWithImmediateSync { repository.createProfile(profile) }
+            val routerIp = activeRouterIpKey()
+            val mode = activeTaskTargetMode()
+            val res = executeRouterMutationWithImmediateSync {
+                if (isPlatformSessionMode()) {
+                    val payload = RouterTaskEntity.createAddProfileTask(
+                        profile.name, profile.sharedUsers, profile.rateLimit,
+                        profile.sessionTimeout, profile.keepaliveTimeout, profile.price, profile.source,
+                        routerIp, mode
+                    ).payloadJson
+                    executePlatformBridgeTaskNow(RouterTaskEntity.TYPE_ADD_PROFILE, payload)
+                } else {
+                    repository.createProfile(profile)
+                }
+            }
             if (res.isSuccess) {
-                recordSystemEvent("إضافة", "باقة", profile.name, "تم إنشاء باقة جديدة (${profile.name}) في راوتر ميكروتك", "SUCCESS", "السرعة: ${profile.rateLimit}, الجلسة: ${profile.sessionTimeout}, الأجهزة: ${profile.sharedUsers}, السعر: ${profile.price}")
-                _toastEvent.emit("تم إنشاء باقة: ${profile.name} في الراوتر بنجاح")
+                repository.updateLocalProfile(profile)
+                syncActiveSnapshotLocalAndCloud()
+                recordSystemEvent("إضافة", "باقة", profile.name, "تم إنشاء باقة جديدة (${profile.name}) والمزامنة بنجاح", "SUCCESS", "السرعة: ${profile.rateLimit}, الجلسة: ${profile.sessionTimeout}, الأجهزة: ${profile.sharedUsers}, السعر: ${profile.price}")
+                _toastEvent.emit("تم إنشاء باقة: ${profile.name} ومزامنتها بنجاح")
             } else {
-                recordSystemEvent("إضافة", "باقة", profile.name, "فشل إنشاء باقة (${profile.name}) في الراوتر", "FAILED", res.exceptionOrNull()?.message ?: "")
-                _toastEvent.emit(res.exceptionOrNull()?.message ?: "فشل إنشاء الباقة في الراوتر")
+                val err = res.exceptionOrNull()?.message.orEmpty()
+                if (isPermanentRouterRejection(err)) {
+                    recordSystemEvent("إضافة", "باقة", profile.name, "رفض إنشاء باقة (${profile.name})", "FAILED", err)
+                    _toastEvent.emit(err.ifBlank { "فشل إنشاء الباقة" })
+                } else {
+                    repository.updateLocalProfile(profile)
+                    taskQueueManager.enqueueAddProfile(profile, routerIp, mode)
+                    syncActiveSnapshotLocalAndCloud()
+                    recordSystemEvent("طابور العمليات", "باقة", profile.name, "تم حفظ الباقة محلياً وستتم مزامنتها فور الاتصال.", "PENDING", err)
+                    _toastEvent.emit("تم حفظ باقة (${profile.name}) محلياً وإضافتها لطابور المزامنة")
+                }
             }
         }
     }
 
     fun updateProfile(profile: HotspotProfile) {
+        if (!checkPermissionOrToast(WorkspacePermission.MANAGE_PROFILES, "لا تملك صلاحية تعديل الباقات")) return
         viewModelScope.launch {
-            val res = executeRouterMutationWithImmediateSync { repository.updateProfile(profile) }
+            val routerIp = activeRouterIpKey()
+            val mode = activeTaskTargetMode()
+            val previousProfile = profiles.value.firstOrNull { it.id == profile.id || it.name.equals(profile.name, ignoreCase = true) }
+            repository.updateLocalProfile(profile)
+            val res = executeRouterMutationWithImmediateSync {
+                if (isPlatformSessionMode()) {
+                    val payload = RouterTaskEntity.createUpdateProfileTask(
+                        profile.id, profile.name, profile.sharedUsers, profile.rateLimit,
+                        profile.sessionTimeout, profile.keepaliveTimeout, profile.source,
+                        routerIp, mode
+                    ).payloadJson
+                    executePlatformBridgeTaskNow(RouterTaskEntity.TYPE_UPDATE_PROFILE, payload)
+                } else {
+                    repository.updateProfile(profile)
+                }
+            }
             if (res.isSuccess) {
-                recordSystemEvent("تعديل", "باقة", profile.name, "تم تحديث إعدادات باقة (${profile.name}) في راوتر ميكروتك", "SUCCESS", "السرعة: ${profile.rateLimit}, الجلسة: ${profile.sessionTimeout}, الأجهزة: ${profile.sharedUsers}, السعر: ${profile.price}")
-                _toastEvent.emit("تم حفظ وتحديث باقة: ${profile.name} في الراوتر بنجاح")
+                syncActiveSnapshotLocalAndCloud()
+                recordSystemEvent("تعديل", "باقة", profile.name, "تم تحديث إعدادات باقة (${profile.name}) والمزامنة بنجاح", "SUCCESS", "السرعة: ${profile.rateLimit}, الجلسة: ${profile.sessionTimeout}, الأجهزة: ${profile.sharedUsers}, السعر: ${profile.price}")
+                _toastEvent.emit("تم حفظ وتحديث باقة: ${profile.name} بنجاح")
             } else {
-                recordSystemEvent("تعديل", "باقة", profile.name, "فشل تحديث باقة (${profile.name}) في الراوتر", "FAILED", res.exceptionOrNull()?.message ?: "")
-                _toastEvent.emit(res.exceptionOrNull()?.message ?: "فشل تحديث الباقة في الراوتر")
+                val err = res.exceptionOrNull()?.message.orEmpty()
+                if (isPermanentRouterRejection(err)) {
+                    previousProfile?.let { repository.updateLocalProfile(it) }
+                    recordSystemEvent("تعديل", "باقة", profile.name, "رفض تحديث باقة (${profile.name})", "FAILED", err)
+                    _toastEvent.emit(err.ifBlank { "فشل تحديث الباقة" })
+                } else {
+                    taskQueueManager.enqueueUpdateProfile(profile, routerIp, mode)
+                    syncActiveSnapshotLocalAndCloud()
+                    recordSystemEvent("طابور العمليات", "باقة", profile.name, "تم حفظ تعديل الباقة محلياً وسيتم إرساله عند الاتصال.", "PENDING", err)
+                    _toastEvent.emit("تم حفظ تعديل باقة (${profile.name}) محلياً (طابور المزامنة)")
+                }
             }
         }
     }
 
     fun deleteProfile(profile: HotspotProfile) {
+        if (!checkPermissionOrToast(WorkspacePermission.MANAGE_PROFILES, "لا تملك صلاحية حذف الباقات")) return
         viewModelScope.launch {
-            val res = executeRouterMutationWithImmediateSync { repository.deleteProfile(profile) }
+            val routerIp = activeRouterIpKey()
+            val mode = activeTaskTargetMode()
+            repository.removeLocalProfile(profile)
+            val res = executeRouterMutationWithImmediateSync {
+                if (isPlatformSessionMode()) {
+                    val payload = RouterTaskEntity.createDeleteProfileTask(profile.id, profile.name, profile.source, routerIp, mode).payloadJson
+                    executePlatformBridgeTaskNow(RouterTaskEntity.TYPE_DELETE_PROFILE, payload)
+                } else {
+                    repository.deleteProfile(profile)
+                }
+            }
             if (res.isSuccess) {
-                recordSystemEvent("حذف", "باقة", profile.name, "تم حذف باقة (${profile.name}) من راوتر ميكروتك", "SUCCESS")
-                _toastEvent.emit("تم حذف باقة: ${profile.name} من الراوتر بنجاح")
+                syncActiveSnapshotLocalAndCloud()
+                recordSystemEvent("حذف", "باقة", profile.name, "تم حذف باقة (${profile.name}) والمزامنة بنجاح", "SUCCESS")
+                _toastEvent.emit("تم حذف باقة: ${profile.name} بنجاح")
             } else {
-                recordSystemEvent("حذف", "باقة", profile.name, "فشل حذف باقة (${profile.name}) من الراوتر", "FAILED", res.exceptionOrNull()?.message ?: "")
-                _toastEvent.emit(res.exceptionOrNull()?.message ?: "فشل حذف الباقة من الراوتر")
+                val err = res.exceptionOrNull()?.message.orEmpty()
+                if (isPermanentRouterRejection(err)) {
+                    repository.updateLocalProfile(profile)
+                    recordSystemEvent("حذف", "باقة", profile.name, "رفض حذف باقة (${profile.name})", "FAILED", err)
+                    _toastEvent.emit(err.ifBlank { "فشل حذف الباقة" })
+                } else {
+                    taskQueueManager.enqueueDeleteProfile(profile, routerIp, mode)
+                    syncActiveSnapshotLocalAndCloud()
+                    recordSystemEvent("طابور العمليات", "باقة", profile.name, "تم حفظ حذف الباقة محلياً وسيُنفذ عند الاتصال.", "PENDING", err)
+                    _toastEvent.emit("تم حفظ حذف باقة (${profile.name}) في طابور المزامنة")
+                }
             }
         }
     }
@@ -3158,6 +3895,7 @@ class MainViewModel(
         viewModelScope.launch {
             val res = executeRouterMutationWithImmediateSync { repository.syncProfileBetweenSystems(profile, targetSystem) }
             if (res.isSuccess) {
+                syncActiveSnapshotLocalAndCloud()
                 val targetLabel = if (targetSystem == "hotspot") "الهوتسبوت (Hotspot)" else "اليوزرمانجر (User Manager)"
                 recordSystemEvent("مزامنة", "باقة", profile.name, "تمت مزامنة الباقة (${profile.name}) مع $targetLabel بنجاح", "SUCCESS")
                 _toastEvent.emit("تمت مزامنة وتثبيت باقة (${profile.name}) مع $targetLabel بنجاح!")
@@ -3170,27 +3908,75 @@ class MainViewModel(
     }
 
     fun verifyAndActivateCard(card: HotspotCard) {
+        if (!checkPermissionOrToast(WorkspacePermission.SELL_CARDS, "لا تملك صلاحية بيع وتفعيل الكروت")) return
         viewModelScope.launch {
-            // 1. Instant optimistic update in memory and local DB
+            val ws = workspaceScope.value
+            val matchingQuota = if (ws.isSubUser) {
+                ownQuotaCards.value.firstOrNull { it.cardName.equals(card.name, ignoreCase = true) }
+                    ?: database.appDao().getWorkspaceQuotaCardByName(ws.memberUid, card.name.trim())
+            } else null
+
+            val cardPrice = when {
+                matchingQuota != null && matchingQuota.priceAmount > 0.0 -> matchingQuota.priceAmount
+                parseBatchPriceValue(card.price) > 0.0 -> parseBatchPriceValue(card.price)
+                else -> packagePricings.value.firstOrNull { it.profileName.equals(card.profile, ignoreCase = true) }?.salePrice ?: 0.0
+            }
+
+            if (ws.isSubUser) {
+                if (matchingQuota?.sold == true) {
+                    _toastEvent.emit("⚠️ تم بيع هذا الكرت (${card.name}) مسبقاً من حصتك")
+                    return@launch
+                }
+                if (!ws.canChargeAmount(cardPrice)) {
+                    _toastEvent.emit("🔒 وصلت للحد الأقصى لصندوقك (${ws.creditLimit.toInt()}) — أرسل طلب توريد نقدي لصاحب الشبكة")
+                    return@launch
+                }
+                val isOnline = appContext == null || NetworkUtils.isNetworkOnline(appContext)
+                val conn = _connectionState.value
+                val isOfflineMode = !isOnline || (conn is ConnectionState.Connected && conn.isOffline)
+                if (isOfflineMode && matchingQuota == null && ownQuotaCards.value.isNotEmpty()) {
+                    _toastEvent.emit("⚠️ البيع بدون إنترنت مسموح فقط من حصتك المسندة في «صندوقي»")
+                    return@launch
+                }
+            }
+
+            val routerIp = activeRouterIpKey()
+            val mode = activeTaskTargetMode()
             val activated = card.copy(disabled = false)
             repository.updateLocalCard(activated)
             repository.upsertLocalCardPreservingTimestamp(activated)
 
-            // 2. Execute on router then trigger immediate live sync
-            val res = executeRouterMutationWithImmediateSync { repository.verifyAndActivateCard(card) }
+            val res = executeRouterMutationWithImmediateSync {
+                if (isPlatformSessionMode()) {
+                    val payload = RouterTaskEntity.createVerifyActivateTask(card, routerIp, mode).payloadJson
+                    executePlatformBridgeTaskNow(RouterTaskEntity.TYPE_VERIFY_ACTIVATE_CARD, payload)
+                } else {
+                    repository.verifyAndActivateCard(card)
+                }
+            }
+            if (ws.isSubUser) {
+                workspaceCoordinator?.recordSubUserCardSale(
+                    card = activated,
+                    salePrice = cardPrice,
+                    isOfflineQueued = res.isFailure
+                )
+            }
             if (res.isSuccess) {
-                recordSystemEvent("تفعيل", "كرت", card.name, "تم التحقق وتفعيل الكرت (${card.name}) بالراوتر بنجاح", "SUCCESS")
-                _toastEvent.emit("تم التحقق وتفعيل الكرت (${card.name}) في الراوتر بنجاح! جاهز لتسجيل الدخول.")
+                syncActiveSnapshotLocalAndCloud()
+                recordSystemEvent("تفعيل", "كرت", card.name, "تم التحقق وتفعيل الكرت (${card.name}) بنجاح", "SUCCESS")
+                _toastEvent.emit("تم التحقق وتفعيل الكرت (${card.name}) بنجاح! جاهز لتسجيل الدخول.")
             } else {
                 val errorMsg = res.exceptionOrNull()?.message ?: "فشل التحقق والتفعيل"
-                taskQueueManager.enqueueVerifyAndActivateCard(card)
-                recordSystemEvent("طابور العمليات", "كرت", card.name, "تم تفعيل الكرت محلياً وسيتم المزامنة مع الراوتر تلقائياً عند الاتصال.", "PENDING", errorMsg)
-                _toastEvent.emit("تم تفعيل الكرت محلياً وسيتم تنفيذه على الراوتر فوراً (طابور العمليات)")
+                taskQueueManager.enqueueVerifyAndActivateCard(card, routerIp, mode)
+                syncActiveSnapshotLocalAndCloud()
+                recordSystemEvent("طابور العمليات", "كرت", card.name, "تم تفعيل الكرت محلياً وسيتم المزامنة تلقائياً عند الاتصال.", "PENDING", errorMsg)
+                _toastEvent.emit("تم تفعيل الكرت محلياً وسيتم تنفيذه فور الاتصال (طابور المزامنة)")
             }
         }
     }
 
     fun rebootRouter() {
+        if (!checkPermissionOrToast(WorkspacePermission.EDIT_ROUTER, "لا تملك صلاحية إعادة تشغيل الراوتر")) return
         viewModelScope.launch {
             _toastEvent.emit("جاري إرسال أمر إعادة تشغيل الراوتر...")
             val result = repository.rebootRouter()
@@ -3206,6 +3992,7 @@ class MainViewModel(
     }
 
     fun setPrintableCards(cardsToPrint: List<HotspotCard>, batchKey: String? = null) {
+        if (!checkPermissionOrToast(WorkspacePermission.PRINT_CARDS, "لا تملك صلاحية طباعة ومشاركة الكروت")) return
         _printableCards.value = cardsToPrint
         _selectedPrintableBatchKey.value = batchKey
         refreshSavedStockSerialForActiveRouter()
@@ -3318,6 +4105,7 @@ class MainViewModel(
     }
 
     fun deleteSavedRouter(id: Long) {
+        if (!checkPermissionOrToast(WorkspacePermission.EDIT_ROUTER, "لا تملك صلاحية حذف الراوترات المحفوظة")) return
         viewModelScope.launch {
             val targetRouter = savedRouters.value.firstOrNull { it.id == id }
             val targetName = targetRouter?.name ?: "#$id"
@@ -3335,6 +4123,7 @@ class MainViewModel(
     }
 
     fun addNetworkNode(node: com.example.data.model.NetworkNode) {
+        if (!checkPermissionOrToast(WorkspacePermission.VIEW_NODES, "لا تملك صلاحية إدارة الأبراج والعقد")) return
         viewModelScope.launch {
             repository.addNetworkNode(node)
             recordSystemEvent("إضافة", "نقطة شبكة", node.name, "تمت إضافة نقطة/برج (${node.name} - ${node.ipAddress})")
@@ -3343,6 +4132,7 @@ class MainViewModel(
     }
 
     fun updateNetworkNode(node: com.example.data.model.NetworkNode) {
+        if (!checkPermissionOrToast(WorkspacePermission.VIEW_NODES, "لا تملك صلاحية تعديل الأبراج والعقد")) return
         viewModelScope.launch {
             repository.updateNetworkNode(node)
             recordSystemEvent("تعديل", "نقطة شبكة", node.name, "تم تعديل بيانات نقطة الشبكة (${node.name})")
@@ -3351,6 +4141,7 @@ class MainViewModel(
     }
 
     fun deleteNetworkNode(nodeId: String) {
+        if (!checkPermissionOrToast(WorkspacePermission.VIEW_NODES, "لا تملك صلاحية حذف الأبراج والعقد")) return
         viewModelScope.launch {
             val nodeName = networkNodes.value.firstOrNull { it.id == nodeId }?.name ?: nodeId
             repository.deleteNetworkNode(nodeId)
@@ -3585,6 +4376,24 @@ class MainViewModel(
                 } catch (_: Exception) {}
             }
             repository.initializeFromLocalDatabase(skipInMemoryRestore = restoredFromPerRouterSnapshot)
+        }
+
+        cloudSyncCoordinator?.let { coordinator ->
+            viewModelScope.launch {
+                coordinator.inventorySyncRevision.collect { rev ->
+                    val ctx = appContext
+                    if (rev > 0 && ctx != null) {
+                        refreshCachedSnapshot(ctx)
+                        val conn = _connectionState.value
+                        if (conn is ConnectionState.Disconnected && repository.cards.value.isEmpty()) {
+                            val latest = com.example.data.local.RouterCacheManager.getLatestSnapshot(ctx)
+                            if (latest != null) {
+                                repository.restoreFromSnapshot(latest)
+                            }
+                        }
+                    }
+                }
+            }
         }
 
         // Materialized Aggregates Persistence Collector

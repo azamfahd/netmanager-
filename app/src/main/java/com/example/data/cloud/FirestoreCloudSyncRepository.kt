@@ -8,6 +8,8 @@ import com.example.data.local.PackagePricingEntity
 import com.example.data.local.PosAgentEntity
 import com.example.data.local.PosCardAssignmentEntity
 import com.example.data.local.PosPaymentEntity
+import com.example.data.local.RouterCacheManager
+import com.example.data.local.RouterSnapshot
 import com.example.data.local.SavedRouterEntity
 import com.example.data.model.FinanceCloudValidator
 import com.example.data.model.MonthlyPackageSales
@@ -78,6 +80,13 @@ class FirestoreCloudSyncRepository(
         observeSubcollection(uid, "saved_routers") { docs ->
             docs.mapNotNull {
                 it.toObject(CloudSavedRouter::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
+            }
+        }
+
+    fun observeRouterInventories(uid: String): Flow<List<CloudRouterInventory>> =
+        observeSubcollection(uid, "router_inventories") { docs ->
+            docs.mapNotNull {
+                it.toObject(CloudRouterInventory::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
             }
         }
 
@@ -243,6 +252,12 @@ class FirestoreCloudSyncRepository(
             val cleanUser = router.username.trim().take(100)
             val cleanPass = router.password.take(200).takeIf { it.isNotEmpty() }
             val lastConn = router.lastConnectedTime.coerceAtLeast(0L)
+            val cleanKind = router.connectionKind.trim().takeIf {
+                it in setOf("AUTO_MIKROTIK", "API_VIA_PLATFORM", "SESSION_EXTRACTED", "WEB_PORTAL")
+            } ?: "AUTO_MIKROTIK"
+            val cleanBaseUrl = router.platformBaseUrl.trim().take(500)
+            val cleanEndpoints = router.platformEndpointsJson.take(50_000)
+            val cleanInventorySync = router.inventorySyncedAt.coerceAtLeast(0L)
 
             val createMap = buildMap<String, Any> {
                 put("userId", uid)
@@ -254,6 +269,11 @@ class FirestoreCloudSyncRepository(
                 if (cleanPass != null) put("password", cleanPass)
                 put("useHttps", router.useHttps)
                 put("lastConnectedTime", lastConn)
+                put("connectionKind", cleanKind)
+                put("platformBaseUrl", cleanBaseUrl)
+                put("platformEndpointsJson", cleanEndpoints)
+                put("platformMode", router.isPlatformMode)
+                put("inventorySyncedAt", cleanInventorySync)
                 put("createdAt", FieldValue.serverTimestamp())
                 put("updatedAt", FieldValue.serverTimestamp())
             }
@@ -266,6 +286,11 @@ class FirestoreCloudSyncRepository(
                 if (cleanPass != null) put("password", cleanPass)
                 put("useHttps", router.useHttps)
                 put("lastConnectedTime", lastConn)
+                put("connectionKind", cleanKind)
+                put("platformBaseUrl", cleanBaseUrl)
+                put("platformEndpointsJson", cleanEndpoints)
+                put("platformMode", router.isPlatformMode)
+                put("inventorySyncedAt", cleanInventorySync)
                 put("updatedAt", FieldValue.serverTimestamp())
             }
             upsertPreservingCreatedAt(docRef, createMap, updateMap)
@@ -283,6 +308,105 @@ class FirestoreCloudSyncRepository(
             val uid = requireUserId()
             val docId = routerDocId(router)
             val docRef = userDoc(uid).collection("saved_routers").document(docId)
+            path = docRef.path
+            docRef.delete().awaitFirestore()
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.DELETE, path)
+            Result.failure(e)
+        }
+    }
+
+    fun routerInventoryDocId(ipOrKey: String): String {
+        val clean = ipOrKey.trim().ifBlank { "default" }
+        return FinanceCloudValidator.sanitizeFirestoreDocId("inv_$clean").take(128)
+    }
+
+    suspend fun syncRouterInventory(
+        snapshot: RouterSnapshot,
+        connectionKind: String = "AUTO_MIKROTIK",
+        platformBaseUrl: String = "",
+        platformEndpointsJson: String = ""
+    ): Result<Unit> {
+        if (snapshot.isDemo || snapshot.ipAddress.isBlank()) return Result.success(Unit)
+        var path = "users/unauthenticated/router_inventories"
+        return try {
+            val uid = requireUserId()
+            val docId = routerInventoryDocId(snapshot.ipAddress)
+            val docRef = userDoc(uid).collection("router_inventories").document(docId)
+            path = docRef.path
+
+            val cleanIp = snapshot.ipAddress.trim().take(200)
+            val cleanName = snapshot.routerName.trim().ifBlank { cleanIp }.take(120)
+            val cleanKind = connectionKind.trim().takeIf {
+                it in setOf("AUTO_MIKROTIK", "API_VIA_PLATFORM", "SESSION_EXTRACTED", "WEB_PORTAL")
+            } ?: "AUTO_MIKROTIK"
+            val cleanBaseUrl = platformBaseUrl.trim().take(500)
+            val cleanEndpoints = platformEndpointsJson.take(50_000)
+
+            // Guard combined document size safely below 1 MiB limit
+            val cardsJson = RouterCacheManager.serializeCardsJson(snapshot.cards, maxBytes = 650_000)
+            val profilesJson = RouterCacheManager.serializeProfilesJson(snapshot.profiles, maxBytes = 100_000)
+            val nodesJson = RouterCacheManager.serializeNodesJson(snapshot.nodes, maxBytes = 100_000)
+            val serversJson = RouterCacheManager.serializeServersJson(snapshot.servers, maxBytes = 50_000)
+            val resourceJson = RouterCacheManager.serializeResourceJson(snapshot.resource).take(15_000)
+            val ts = snapshot.timestamp.coerceAtLeast(1L)
+
+            val createMap = mapOf(
+                "userId" to uid,
+                "routerKey" to docId,
+                "routerIp" to cleanIp,
+                "routerName" to cleanName,
+                "connectionKind" to cleanKind,
+                "platformBaseUrl" to cleanBaseUrl,
+                "platformEndpointsJson" to cleanEndpoints,
+                "cardsCount" to snapshot.cards.size.coerceIn(0, 100_000).toLong(),
+                "profilesCount" to snapshot.profiles.size.coerceIn(0, 10_000).toLong(),
+                "nodesCount" to snapshot.nodes.size.coerceIn(0, 10_000).toLong(),
+                "cardsJson" to cardsJson,
+                "profilesJson" to profilesJson,
+                "nodesJson" to nodesJson,
+                "serversJson" to serversJson,
+                "resourceJson" to resourceJson,
+                "snapshotTimestamp" to ts,
+                "createdAt" to FieldValue.serverTimestamp(),
+                "updatedAt" to FieldValue.serverTimestamp()
+            )
+            val updateMap = mapOf(
+                "routerKey" to docId,
+                "routerIp" to cleanIp,
+                "routerName" to cleanName,
+                "connectionKind" to cleanKind,
+                "platformBaseUrl" to cleanBaseUrl,
+                "platformEndpointsJson" to cleanEndpoints,
+                "cardsCount" to snapshot.cards.size.coerceIn(0, 100_000).toLong(),
+                "profilesCount" to snapshot.profiles.size.coerceIn(0, 10_000).toLong(),
+                "nodesCount" to snapshot.nodes.size.coerceIn(0, 10_000).toLong(),
+                "cardsJson" to cardsJson,
+                "profilesJson" to profilesJson,
+                "nodesJson" to nodesJson,
+                "serversJson" to serversJson,
+                "resourceJson" to resourceJson,
+                "snapshotTimestamp" to ts,
+                "updatedAt" to FieldValue.serverTimestamp()
+            )
+            upsertPreservingCreatedAt(docRef, createMap, updateMap)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.WRITE, path)
+            Result.failure(e)
+        }
+    }
+
+    suspend fun deleteRouterInventory(ipOrKey: String): Result<Unit> {
+        var path = "users/unauthenticated/router_inventories"
+        return try {
+            val uid = requireUserId()
+            val docId = routerInventoryDocId(ipOrKey)
+            val docRef = userDoc(uid).collection("router_inventories").document(docId)
             path = docRef.path
             docRef.delete().awaitFirestore()
             Result.success(Unit)

@@ -11,11 +11,17 @@ interface AppDao {
     @Query("SELECT * FROM saved_routers ORDER BY lastConnectedTime DESC")
     fun getAllSavedRouters(): Flow<List<SavedRouterEntity>>
 
+    @Query("SELECT * FROM saved_routers ORDER BY lastConnectedTime DESC")
+    suspend fun getAllSavedRoutersSync(): List<SavedRouterEntity>
+
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun insertSavedRouter(router: SavedRouterEntity): Long
 
     @Query("SELECT * FROM saved_routers WHERE ipAddress = :ipAddress LIMIT 1")
     suspend fun getSavedRouterByIp(ipAddress: String): SavedRouterEntity?
+
+    @Query("UPDATE saved_routers SET inventorySyncedAt = :syncedAt WHERE ipAddress = :ipAddress")
+    suspend fun updateSavedRouterInventorySyncedAt(ipAddress: String, syncedAt: Long)
 
     @Query("DELETE FROM saved_routers WHERE id = :id")
     suspend fun deleteSavedRouter(id: Long)
@@ -328,4 +334,52 @@ interface AppDao {
 
     @Query("DELETE FROM router_task_queue")
     suspend fun clearAllTasks()
+
+    // ==========================================
+    // Workspace Sub-Users, Quotas & Settlements Cache
+    // ==========================================
+    @Query("SELECT * FROM workspace_member_cache WHERE memberUid = :memberUid LIMIT 1")
+    suspend fun getWorkspaceMemberCache(memberUid: String): WorkspaceMemberCacheEntity?
+
+    @Query("SELECT * FROM workspace_member_cache WHERE memberUid = :memberUid LIMIT 1")
+    fun getWorkspaceMemberCacheFlow(memberUid: String): Flow<WorkspaceMemberCacheEntity?>
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun insertOrUpdateWorkspaceMemberCache(cache: WorkspaceMemberCacheEntity)
+
+    @Query("DELETE FROM workspace_member_cache WHERE memberUid = :memberUid")
+    suspend fun deleteWorkspaceMemberCache(memberUid: String)
+
+    @Query("SELECT * FROM workspace_quota_cards WHERE memberUid = :memberUid ORDER BY assignedAt DESC")
+    fun getWorkspaceQuotaCardsFlow(memberUid: String): Flow<List<WorkspaceQuotaCardEntity>>
+
+    @Query("SELECT * FROM workspace_quota_cards WHERE memberUid = :memberUid ORDER BY assignedAt DESC")
+    suspend fun getWorkspaceQuotaCardsSync(memberUid: String): List<WorkspaceQuotaCardEntity>
+
+    @Query("SELECT * FROM workspace_quota_cards WHERE memberUid = :memberUid AND cardName = :cardName LIMIT 1")
+    suspend fun getWorkspaceQuotaCardByName(memberUid: String, cardName: String): WorkspaceQuotaCardEntity?
+
+    @Query("SELECT * FROM workspace_quota_cards WHERE pendingCloudSync = 1")
+    suspend fun getPendingSyncQuotaCards(): List<WorkspaceQuotaCardEntity>
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun insertOrUpdateWorkspaceQuotaCards(cards: List<WorkspaceQuotaCardEntity>)
+
+    @Query("UPDATE workspace_quota_cards SET sold = 1, soldAt = :soldAt, pendingCloudSync = :pendingCloudSync WHERE quotaId = :quotaId")
+    suspend fun markWorkspaceQuotaCardSold(quotaId: String, soldAt: Long, pendingCloudSync: Boolean)
+
+    @Query("UPDATE workspace_quota_cards SET pendingCloudSync = 0 WHERE quotaId = :quotaId")
+    suspend fun markWorkspaceQuotaCardCloudSynced(quotaId: String)
+
+    @Query("DELETE FROM workspace_quota_cards WHERE memberUid = :memberUid")
+    suspend fun clearWorkspaceQuotaCardsForMember(memberUid: String)
+
+    @Query("SELECT * FROM workspace_settlements_cache WHERE ownerUid = :ownerUid ORDER BY createdAtMs DESC")
+    fun getWorkspaceSettlementsByOwnerFlow(ownerUid: String): Flow<List<WorkspaceSettlementCacheEntity>>
+
+    @Query("SELECT * FROM workspace_settlements_cache WHERE memberUid = :memberUid ORDER BY createdAtMs DESC")
+    fun getWorkspaceSettlementsByMemberFlow(memberUid: String): Flow<List<WorkspaceSettlementCacheEntity>>
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun insertOrUpdateWorkspaceSettlements(items: List<WorkspaceSettlementCacheEntity>)
 }

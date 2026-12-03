@@ -32,7 +32,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Bolt
-import androidx.compose.material.icons.filled.CloudOff
+import androidx.compose.material.icons.filled.CloudDone
 import androidx.compose.material.icons.filled.ContentPaste
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.Dns
@@ -41,6 +41,7 @@ import androidx.compose.material.icons.filled.KeyboardArrowUp
 import androidx.compose.material.icons.filled.Language
 import androidx.compose.material.icons.filled.Lock
 import androidx.compose.material.icons.filled.Login
+import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material.icons.filled.Person
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Refresh
@@ -49,7 +50,6 @@ import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.Security
 import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material.icons.filled.SignalCellularAlt
-import androidx.compose.material.icons.filled.Speed
 import androidx.compose.material.icons.filled.SystemUpdate
 import androidx.compose.material.icons.filled.Visibility
 import androidx.compose.material.icons.filled.VisibilityOff
@@ -62,6 +62,8 @@ import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.Checkbox
 import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Icon
@@ -144,6 +146,7 @@ fun ConnectRouterScreen(
     val showUpdateBanner by viewModel.showUpdateBanner.collectAsStateWithLifecycle()
     val cloudSyncState by viewModel.cloudSyncUiState.collectAsStateWithLifecycle()
     val licenseUiState by viewModel.licenseUiState.collectAsStateWithLifecycle()
+    val workspaceScope by viewModel.workspaceScope.collectAsStateWithLifecycle()
     val isOwnerAdmin by viewModel.isOwnerAdmin.collectAsStateWithLifecycle()
     val adminSubscriptions by viewModel.adminSubscriptions.collectAsStateWithLifecycle()
     val pendingAdminCount by viewModel.pendingAdminCount.collectAsStateWithLifecycle()
@@ -151,8 +154,15 @@ fun ConnectRouterScreen(
     var showCloudSyncDialog by remember { mutableStateOf(false) }
     var showRequestActivationDialog by remember { mutableStateOf(false) }
     var showAdminDashboard by remember { mutableStateOf(false) }
-    val latestSnapshot by viewModel.latestCachedSnapshot.collectAsStateWithLifecycle()
-    val latestCachedPortal by viewModel.latestCachedPortal.collectAsStateWithLifecycle()
+    var showOverflowMenu by remember { mutableStateOf(false) }
+    val visibleSavedRouters = remember(savedRouters, workspaceScope) {
+        if (workspaceScope.isSubUser) {
+            savedRouters.filter { workspaceScope.isRouterAllowed(it.ipAddress) }
+        } else {
+            savedRouters
+        }
+    }
+    val canEditRouters = !workspaceScope.isSubUser || workspaceScope.hasPermission(com.example.data.cloud.WorkspacePermission.EDIT_ROUTER)
 
     val formPrefs = remember(context) {
         context.getSharedPreferences("netmanager_connect_form_prefs", Context.MODE_PRIVATE)
@@ -344,12 +354,11 @@ fun ConnectRouterScreen(
         (currentLicenseState is com.example.data.cloud.LicenseUiState.SubscriptionActive &&
             currentLicenseState.remainingMs <= 3L * com.example.data.cloud.MILLIS_PER_DAY)
 
-    val bannerTargetIndex = remember(showLicenseBanner, showUpdateBanner, updateCheckState, latestSnapshot, latestCachedPortal) {
+    val bannerTargetIndex = remember(workspaceScope.isSubUser, showLicenseBanner, showUpdateBanner, updateCheckState) {
         var idx = 1 // top spacer
+        if (workspaceScope.isSubUser) idx++
         if (showLicenseBanner) idx++
         if (showUpdateBanner && updateCheckState is UpdateCheckState.UpdateAvailable) idx++
-        if (latestSnapshot != null) idx++
-        if (latestCachedPortal != null && !latestCachedPortal!!.isMikroTikWebFig) idx++
         idx++ // network hero card
         idx
     }
@@ -458,6 +467,50 @@ fun ConnectRouterScreen(
                             }
                         }
                     }
+
+                    Box {
+                        IconButton(
+                            onClick = { showOverflowMenu = true },
+                            modifier = Modifier
+                                .minimumInteractiveComponentSize()
+                                .testTag("connect_overflow_menu_btn")
+                        ) {
+                            Icon(
+                                imageVector = Icons.Default.MoreVert,
+                                contentDescription = "خيارات إضافية",
+                                tint = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                        DropdownMenu(
+                            expanded = showOverflowMenu,
+                            onDismissRequest = { showOverflowMenu = false }
+                        ) {
+                            DropdownMenuItem(
+                                text = { Text("دخول تجريبي فوري (Demo)") },
+                                leadingIcon = {
+                                    Icon(
+                                        imageVector = Icons.Default.PlayArrow,
+                                        contentDescription = null,
+                                        tint = MaterialTheme.colorScheme.primary
+                                    )
+                                },
+                                onClick = {
+                                    showOverflowMenu = false
+                                    val demoConfig = RouterConnectionConfig(
+                                        name = "راوتر تجريبي (Demo MikroTik)",
+                                        ipAddress = activeIp,
+                                        port = activePort,
+                                        username = username,
+                                        password = password,
+                                        useHttps = false,
+                                        isDemoMode = true
+                                    )
+                                    viewModel.connectToRouter(demoConfig, saveToFavorites = false)
+                                },
+                                modifier = Modifier.testTag("demo_mode_menu_item")
+                            )
+                        }
+                    }
                 },
                 colors = TopAppBarDefaults.topAppBarColors(
                     containerColor = MaterialTheme.colorScheme.surface
@@ -474,6 +527,56 @@ fun ConnectRouterScreen(
             verticalArrangement = Arrangement.spacedBy(14.dp)
         ) {
             item { Spacer(modifier = Modifier.height(2.dp)) }
+
+            if (workspaceScope.isSubUser) {
+                item {
+                    Card(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("connect_workspace_member_banner"),
+                        shape = RoundedCornerShape(16.dp),
+                        colors = CardDefaults.cardColors(
+                            containerColor = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.55f)
+                        ),
+                        border = BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.4f))
+                    ) {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 14.dp, vertical = 12.dp),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                                Text(
+                                    text = "مساحة عمل: ${workspaceScope.workspaceName.ifBlank { "فريق الشبكة" }}",
+                                    style = MaterialTheme.typography.titleSmall,
+                                    fontWeight = FontWeight.Bold,
+                                    color = MaterialTheme.colorScheme.primary
+                                )
+                                Text(
+                                    text = "دورك: ${workspaceScope.roleTemplate.titleAr} • ${workspaceScope.permissions.size} صلاحية مفعّلة",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                                val netDue = workspaceScope.netCustodyDue
+                                if (netDue > 0.0 || workspaceScope.assignedCardsCount > 0) {
+                                    Text(
+                                        text = "حصتك: ${workspaceScope.assignedCardsCount - workspaceScope.soldCardsCount} كرت متاح • العهدة: ${netDue.toInt()}",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        fontWeight = FontWeight.SemiBold,
+                                        color = RouterBlue
+                                    )
+                                }
+                            }
+                            StatusPill(
+                                text = if (workspaceScope.allowedRouterKeys.contains("*")) "كل الراوترات" else "${visibleSavedRouters.size} راوتر مسموح",
+                                type = StatusType.INFO
+                            )
+                        }
+                    }
+                }
+            }
 
             if (showLicenseBanner) {
                 item {
@@ -495,149 +598,6 @@ fun ConnectRouterScreen(
                         onDismiss = { viewModel.dismissUpdateBanner() },
                         onStopDownload = { viewModel.cancelDownloadUpdate() }
                     )
-                }
-            }
-
-            // Cached Offline Router Snapshot Banner
-            if (latestSnapshot != null) {
-                item {
-                    val snapshot = latestSnapshot!!
-                    Surface(
-                        shape = RoundedCornerShape(14.dp),
-                        color = StatusActiveGreen.copy(alpha = 0.12f),
-                        border = BorderStroke(1.2.dp, StatusActiveGreen.copy(alpha = 0.45f)),
-                        modifier = Modifier.fillMaxWidth()
-                    ) {
-                        Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .padding(12.dp),
-                            horizontalArrangement = Arrangement.SpaceBetween,
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            Row(
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(8.dp),
-                                modifier = Modifier.weight(1f)
-                            ) {
-                                Box(
-                                    modifier = Modifier
-                                        .size(34.dp)
-                                        .clip(CircleShape)
-                                        .background(StatusActiveGreen),
-                                    contentAlignment = Alignment.Center
-                                ) {
-                                    Icon(
-                                        imageVector = Icons.Default.Bolt,
-                                        contentDescription = null,
-                                        tint = Color.White,
-                                        modifier = Modifier.size(20.dp)
-                                    )
-                                }
-                                Column {
-                                    Text(
-                                        text = "بيانات الراوتر محفوظة محلياً",
-                                        fontWeight = FontWeight.Bold,
-                                        style = MaterialTheme.typography.titleSmall,
-                                        color = StatusActiveGreen
-                                    )
-                                    Text(
-                                        text = "${snapshot.routerName.ifBlank { "راوتر MikroTik" }} (${snapshot.ipAddress}) • ${snapshot.cards.size} كرت",
-                                        style = MaterialTheme.typography.labelSmall,
-                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                        maxLines = 1,
-                                        overflow = TextOverflow.Ellipsis
-                                    )
-                                }
-                            }
-
-                            Button(
-                                onClick = { viewModel.enterOfflineMode(snapshot.ipAddress, context) },
-                                colors = ButtonDefaults.buttonColors(containerColor = StatusActiveGreen),
-                                shape = RoundedCornerShape(10.dp),
-                                contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
-                                modifier = Modifier.minimumInteractiveComponentSize()
-                            ) {
-                                Icon(Icons.Default.PlayArrow, contentDescription = null, modifier = Modifier.size(16.dp))
-                                Spacer(modifier = Modifier.width(4.dp))
-                                Text("فتح الآن", fontWeight = FontWeight.Bold, fontSize = 12.sp)
-                            }
-                        }
-                    }
-                }
-            }
-
-            // Offline Web Portal Cache Banner (only for explicit saved web platforms)
-            if (latestCachedPortal != null && !latestCachedPortal!!.isMikroTikWebFig) {
-                item {
-                    val cachedPortal = latestCachedPortal!!
-                    val isOnlineNow = NetworkUtils.isNetworkOnline(context)
-                    Surface(
-                        shape = RoundedCornerShape(14.dp),
-                        color = if (isOnlineNow) Color(0xFFFFF8E1) else Color(0xFFFFE0B2),
-                        border = BorderStroke(1.2.dp, Color(0xFFFB8C00)),
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .testTag("offline_portal_cache_banner")
-                    ) {
-                        Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .padding(12.dp),
-                            horizontalArrangement = Arrangement.SpaceBetween,
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            Row(
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(8.dp),
-                                modifier = Modifier.weight(1f)
-                            ) {
-                                Box(
-                                    modifier = Modifier
-                                        .size(34.dp)
-                                        .clip(CircleShape)
-                                        .background(Color(0xFFE65100)),
-                                    contentAlignment = Alignment.Center
-                                ) {
-                                    Icon(
-                                        imageVector = if (isOnlineNow) Icons.Default.Language else Icons.Default.CloudOff,
-                                        contentDescription = null,
-                                        tint = Color.White,
-                                        modifier = Modifier.size(20.dp)
-                                    )
-                                }
-                                Column {
-                                    Text(
-                                        text = if (isOnlineNow) "منصة ويب محفوظة محلياً" else "بدون إنترنت • نسخة المنصة جاهزة",
-                                        fontWeight = FontWeight.Bold,
-                                        style = MaterialTheme.typography.titleSmall,
-                                        color = Color(0xFF6D3500)
-                                    )
-                                    Text(
-                                        text = "${cachedPortal.serverName} (${cachedPortal.host})",
-                                        style = MaterialTheme.typography.labelSmall,
-                                        color = Color(0xFF7A3E00),
-                                        maxLines = 1,
-                                        overflow = TextOverflow.Ellipsis
-                                    )
-                                }
-                            }
-
-                            Button(
-                                onClick = { viewModel.enterOfflineMode(cachedPortal.host, context) },
-                                colors = ButtonDefaults.buttonColors(containerColor = Color(0xFFE65100)),
-                                shape = RoundedCornerShape(10.dp),
-                                contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp),
-                                modifier = Modifier
-                                    .minimumInteractiveComponentSize()
-                                    .testTag("open_offline_portal_btn")
-                            ) {
-                                Icon(Icons.Default.CloudOff, contentDescription = null, modifier = Modifier.size(15.dp))
-                                Spacer(modifier = Modifier.width(4.dp))
-                                Text("تصفح", fontWeight = FontWeight.Bold, fontSize = 11.sp)
-                            }
-                        }
-                    }
                 }
             }
 
@@ -1018,94 +978,35 @@ fun ConnectRouterScreen(
 
                             Spacer(modifier = Modifier.height(8.dp))
 
-                            Row(
-                                modifier = Modifier.fillMaxWidth(),
-                                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                            OutlinedButton(
+                                onClick = { viewModel.refreshDiscovery(context, showToast = true) },
+                                shape = RoundedCornerShape(10.dp),
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .minimumInteractiveComponentSize()
+                                    .testTag("retry_discovery_from_error_btn"),
+                                colors = ButtonDefaults.outlinedButtonColors(
+                                    contentColor = MaterialTheme.colorScheme.onErrorContainer
+                                )
                             ) {
-                                OutlinedButton(
-                                    onClick = { viewModel.refreshDiscovery(context, showToast = true) },
-                                    shape = RoundedCornerShape(8.dp),
-                                    modifier = Modifier
-                                        .weight(1f)
-                                        .minimumInteractiveComponentSize(),
-                                    colors = ButtonDefaults.outlinedButtonColors(
-                                        contentColor = MaterialTheme.colorScheme.onErrorContainer
-                                    )
-                                ) {
-                                    Icon(Icons.Default.Refresh, contentDescription = null, modifier = Modifier.size(16.dp))
-                                    Spacer(modifier = Modifier.width(4.dp))
-                                    Text("إعادة فحص الشبكة", fontSize = 12.sp)
-                                }
-
-                                OutlinedButton(
-                                    onClick = {
-                                        val demoConfig = RouterConnectionConfig(
-                                            name = "راوتر تجريبي (Demo)",
-                                            ipAddress = activeIp,
-                                            port = activePort,
-                                            username = username,
-                                            password = password,
-                                            isDemoMode = true
-                                        )
-                                        viewModel.connectToRouter(demoConfig, saveToFavorites = false)
-                                    },
-                                    shape = RoundedCornerShape(8.dp),
-                                    modifier = Modifier
-                                        .weight(1f)
-                                        .minimumInteractiveComponentSize(),
-                                    colors = ButtonDefaults.outlinedButtonColors(
-                                        contentColor = MaterialTheme.colorScheme.onErrorContainer
-                                    )
-                                ) {
-                                    Icon(Icons.Default.PlayArrow, contentDescription = null, modifier = Modifier.size(16.dp))
-                                    Spacer(modifier = Modifier.width(4.dp))
-                                    Text("الدخول التجريبي", fontSize = 12.sp)
-                                }
-                            }
-
-                            if (latestSnapshot != null || (isCustomPlatformMode && latestCachedPortal != null)) {
-                                Spacer(modifier = Modifier.height(8.dp))
-                                Button(
-                                    onClick = {
-                                        val offlineTarget = if (isCustomPlatformMode && latestCachedPortal != null && latestSnapshot == null) {
-                                            latestCachedPortal?.host
-                                        } else {
-                                            latestSnapshot?.ipAddress ?: latestCachedPortal?.host
-                                        }
-                                        viewModel.enterOfflineMode(offlineTarget, context)
-                                    },
-                                    colors = ButtonDefaults.buttonColors(containerColor = StatusActiveGreen),
-                                    shape = RoundedCornerShape(8.dp),
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .minimumInteractiveComponentSize()
-                                ) {
-                                    Icon(Icons.Default.Bolt, contentDescription = null, modifier = Modifier.size(16.dp))
-                                    Spacer(modifier = Modifier.width(6.dp))
-                                    Text(
-                                        text = if (latestSnapshot != null) {
-                                            "فتح البيانات المحفوظة محلياً (أوفلاين)"
-                                        } else {
-                                            "فتح نسخة المنصة المحفوظة (أوفلاين)"
-                                        },
-                                        fontWeight = FontWeight.Bold,
-                                        fontSize = 12.sp
-                                    )
-                                }
+                                Icon(Icons.Default.Refresh, contentDescription = null, modifier = Modifier.size(16.dp))
+                                Spacer(modifier = Modifier.width(6.dp))
+                                Text("إعادة فحص الشبكة والمحاولة", fontSize = 12.sp, fontWeight = FontWeight.Bold)
                             }
                         }
                     }
                 }
             }
 
-            // 2. Main Clean Login Card: Strictly 2 Clear Modes
-            item {
-                Card(
-                    modifier = Modifier.fillMaxWidth(),
-                    shape = RoundedCornerShape(18.dp),
-                    colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
-                    elevation = CardDefaults.cardElevation(defaultElevation = 2.dp)
-                ) {
+            // 2. Main Clean Login Card: Strictly 2 Clear Modes (Hidden for scoped sub-users without EDIT_ROUTER)
+            if (canEditRouters) {
+                item {
+                    Card(
+                        modifier = Modifier.fillMaxWidth(),
+                        shape = RoundedCornerShape(18.dp),
+                        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+                        elevation = CardDefaults.cardElevation(defaultElevation = 2.dp)
+                    ) {
                     Column(
                         modifier = Modifier.padding(18.dp),
                         verticalArrangement = Arrangement.spacedBy(14.dp)
@@ -1839,39 +1740,36 @@ fun ConnectRouterScreen(
                                 fontSize = 15.sp
                             )
                         }
-
-                        // Demo Mode Button
-                        OutlinedButton(
-                            onClick = {
-                                val demoConfig = RouterConnectionConfig(
-                                    name = "راوتر تجريبي (Demo MikroTik)",
-                                    ipAddress = activeIp,
-                                    port = activePort,
-                                    username = username,
-                                    password = password,
-                                    useHttps = false,
-                                    isDemoMode = true
-                                )
-                                viewModel.connectToRouter(demoConfig, saveToFavorites = false)
-                            },
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .height(48.dp)
-                                .testTag("demo_mode_button"),
-                            shape = RoundedCornerShape(14.dp),
-                            colors = ButtonDefaults.outlinedButtonColors(
-                                contentColor = MaterialTheme.colorScheme.secondary
-                            )
+                    }
+                }
+                }
+            } else {
+                item {
+                    Card(
+                        modifier = Modifier.fillMaxWidth(),
+                        shape = RoundedCornerShape(16.dp),
+                        colors = CardDefaults.cardColors(
+                            containerColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.5f)
+                        ),
+                        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant)
+                    ) {
+                        Column(
+                            modifier = Modifier.padding(14.dp),
+                            verticalArrangement = Arrangement.spacedBy(6.dp)
                         ) {
-                            Icon(
-                                imageVector = Icons.Default.PlayArrow,
-                                contentDescription = null,
-                                modifier = Modifier.size(18.dp)
-                            )
-                            Spacer(modifier = Modifier.width(6.dp))
                             Text(
-                                text = "دخول تجريبي فوري (وضع المحاكاة Demo)",
-                                fontWeight = FontWeight.SemiBold
+                                text = "الدخول عبر الشبكات المسموحة لك",
+                                style = MaterialTheme.typography.titleSmall,
+                                fontWeight = FontWeight.Bold
+                            )
+                            Text(
+                                text = if (visibleSavedRouters.isNotEmpty()) {
+                                    "اختر أحد الراوترات المصرح لك بالأسفل واضغط «دخول» للبدء فوراً (حتى في وضع عدم الاتصال إذا تمت مزامنة الحصة مسبقاً)."
+                                } else {
+                                    "بانتظار مزامنة الراوترات المصرح لك بها من صاحب الشبكة الرئيسية."
+                                },
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
                             )
                         }
                     }
@@ -1879,7 +1777,7 @@ fun ConnectRouterScreen(
             }
 
             // 3. Single Unified Saved Routers / Platforms Quick Reconnect Card
-            if (savedRouters.isNotEmpty()) {
+            if (visibleSavedRouters.isNotEmpty()) {
                 item {
                     Card(
                         modifier = Modifier.fillMaxWidth(),
@@ -1905,163 +1803,177 @@ fun ConnectRouterScreen(
                                         tint = RouterBlue,
                                         modifier = Modifier.size(18.dp)
                                     )
-                                    Text(
-                                        text = "السيرفرات والراوترات المحفوظة (${savedRouters.size})",
-                                        style = MaterialTheme.typography.titleSmall,
-                                        fontWeight = FontWeight.Bold
-                                    )
-                                }
                                 Text(
-                                    text = "دخول فوري بنقرة",
-                                    style = MaterialTheme.typography.labelSmall,
-                                    color = MaterialTheme.colorScheme.primary
+                                    text = "الشبكات والمنصات المحفوظة (${visibleSavedRouters.size})",
+                                    style = MaterialTheme.typography.titleSmall,
+                                    fontWeight = FontWeight.Bold
                                 )
                             }
+                            Text(
+                                text = "متزامن محلياً وسحابياً",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = StatusActiveGreen
+                            )
+                        }
 
-                            savedRouters.forEach { router ->
-                                var cacheSummary by remember(router.ipAddress) { mutableStateOf<RouterCacheSummary?>(null) }
-                                var portalCacheMeta by remember(router.ipAddress) { mutableStateOf<CachedPortalMeta?>(null) }
-                                LaunchedEffect(router.ipAddress) {
-                                    cacheSummary = RouterCacheManager.getCacheSummary(context, router.ipAddress)
-                                    portalCacheMeta = WebPortalCacheManager.loadMeta(context, router.ipAddress)
-                                }
-                                val isKnownCloudPortal = (portalCacheMeta != null && cacheSummary == null && !portalCacheMeta!!.isMikroTikWebFig) ||
-                                    router.ipAddress.contains("apluswifi.com", ignoreCase = true)
-                                val hasAnyCache = cacheSummary != null || (portalCacheMeta != null && isKnownCloudPortal)
+                        visibleSavedRouters.forEach { router ->
+                            var cacheSummary by remember(router.ipAddress) { mutableStateOf<RouterCacheSummary?>(null) }
+                            var portalCacheMeta by remember(router.ipAddress) { mutableStateOf<CachedPortalMeta?>(null) }
+                            LaunchedEffect(router.ipAddress, router.inventorySyncedAt) {
+                                cacheSummary = RouterCacheManager.getCacheSummary(context, router.ipAddress)
+                                portalCacheMeta = WebPortalCacheManager.loadMeta(
+                                    context,
+                                    router.platformBaseUrl.ifBlank { router.ipAddress }
+                                )
+                            }
+                            val isPlatformSaved = router.isPlatformMode ||
+                                router.connectionKind in listOf("API_VIA_PLATFORM", "SESSION_EXTRACTED", "WEB_PORTAL") ||
+                                router.platformBaseUrl.isNotBlank() ||
+                                router.ipAddress.contains("apluswifi.com", ignoreCase = true) ||
+                                (portalCacheMeta != null && cacheSummary == null && !portalCacheMeta!!.isMikroTikWebFig)
+                            val isSyncedReady = cacheSummary != null ||
+                                router.inventorySyncedAt > 0L ||
+                                (portalCacheMeta?.hasValidArchive == true)
 
-                                Surface(
-                                    shape = RoundedCornerShape(14.dp),
-                                    color = MaterialTheme.colorScheme.surface,
-                                    border = BorderStroke(0.8.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.6f)),
-                                    modifier = Modifier.fillMaxWidth()
-                                ) {
-                                    Column(
-                                        modifier = Modifier
-                                            .fillMaxWidth()
-                                            .clickable {
-                                                username = router.username
-                                                if (router.password.isNotBlank()) password = router.password
-                                                val isDefaultPlaceholderName = router.name.equals("راوتر ${router.ipAddress}", ignoreCase = true) ||
-                                                    router.name.startsWith("راوتر MikroTik")
-                                                if (!isDefaultPlaceholderName) {
-                                                    manualRouterName = router.name
-                                                }
-                                                if (isKnownCloudPortal) {
-                                                    isCustomPlatformMode = true
-                                                    preferWebPlatformBrowser = true
-                                                    manualIp = router.ipAddress
-                                                    manualPort = router.port
-                                                    manualPortText = router.port.toString()
-                                                    manualUseHttps = router.useHttps
-                                                } else if (autoDetectedIp.isNotBlank() && router.ipAddress.equals(autoDetectedIp, ignoreCase = true)) {
-                                                    isCustomPlatformMode = false
-                                                    preferWebPlatformBrowser = false
-                                                    autoCustomPortText = if (router.port != 8728 && router.port > 0) router.port.toString() else ""
-                                                    autoCustomUseHttps = router.useHttps
-                                                } else {
-                                                    isCustomPlatformMode = true
-                                                    preferWebPlatformBrowser = false
-                                                    manualIp = router.ipAddress
-                                                    val normalizedPort = if (router.port in listOf(80, 443, 8080)) 8728 else router.port
-                                                    manualPort = normalizedPort
-                                                    manualPortText = normalizedPort.toString()
-                                                    manualUseHttps = (normalizedPort == 8729)
-                                                }
-                                                Toast.makeText(context, "تم تحديد بيانات ${router.name}", Toast.LENGTH_SHORT).show()
+                            Surface(
+                                shape = RoundedCornerShape(14.dp),
+                                color = MaterialTheme.colorScheme.surface,
+                                border = BorderStroke(0.8.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.6f)),
+                                modifier = Modifier.fillMaxWidth()
+                            ) {
+                                Column(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .clickable {
+                                            username = router.username
+                                            if (router.password.isNotBlank()) password = router.password
+                                            val isDefaultPlaceholderName = router.name.equals("راوتر ${router.ipAddress}", ignoreCase = true) ||
+                                                router.name.startsWith("راوتر MikroTik")
+                                            if (!isDefaultPlaceholderName) {
+                                                manualRouterName = router.name
                                             }
-                                            .padding(12.dp),
-                                        verticalArrangement = Arrangement.spacedBy(8.dp)
+                                            if (isPlatformSaved) {
+                                                isCustomPlatformMode = true
+                                                preferWebPlatformBrowser = router.connectionKind == "WEB_PORTAL" ||
+                                                    (router.connectionKind == "SESSION_EXTRACTED" && cacheSummary == null)
+                                                manualIp = router.platformBaseUrl.ifBlank { router.ipAddress }
+                                                manualPort = router.port
+                                                manualPortText = router.port.toString()
+                                                manualUseHttps = router.useHttps
+                                            } else if (autoDetectedIp.isNotBlank() && router.ipAddress.equals(autoDetectedIp, ignoreCase = true)) {
+                                                isCustomPlatformMode = false
+                                                preferWebPlatformBrowser = false
+                                                autoCustomPortText = if (router.port != 8728 && router.port > 0) router.port.toString() else ""
+                                                autoCustomUseHttps = router.useHttps
+                                            } else {
+                                                isCustomPlatformMode = true
+                                                preferWebPlatformBrowser = false
+                                                manualIp = router.ipAddress
+                                                val normalizedPort = if (router.port in listOf(80, 443, 8080)) 8728 else router.port
+                                                manualPort = normalizedPort
+                                                manualPortText = normalizedPort.toString()
+                                                manualUseHttps = (normalizedPort == 8729)
+                                            }
+                                            Toast.makeText(context, "تم تحديد بيانات ${router.name}", Toast.LENGTH_SHORT).show()
+                                        }
+                                        .padding(12.dp),
+                                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                                ) {
+                                    Row(
+                                        modifier = Modifier.fillMaxWidth(),
+                                        horizontalArrangement = Arrangement.SpaceBetween,
+                                        verticalAlignment = Alignment.CenterVertically
                                     ) {
                                         Row(
-                                            modifier = Modifier.fillMaxWidth(),
-                                            horizontalArrangement = Arrangement.SpaceBetween,
-                                            verticalAlignment = Alignment.CenterVertically
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            horizontalArrangement = Arrangement.spacedBy(10.dp),
+                                            modifier = Modifier.weight(1f)
                                         ) {
-                                            Row(
-                                                verticalAlignment = Alignment.CenterVertically,
-                                                horizontalArrangement = Arrangement.spacedBy(10.dp),
-                                                modifier = Modifier.weight(1f)
+                                            Box(
+                                                modifier = Modifier
+                                                    .size(38.dp)
+                                                    .clip(CircleShape)
+                                                    .background(RouterBlue.copy(alpha = 0.12f)),
+                                                contentAlignment = Alignment.Center
                                             ) {
-                                                Box(
-                                                    modifier = Modifier
-                                                        .size(38.dp)
-                                                        .clip(CircleShape)
-                                                        .background(RouterBlue.copy(alpha = 0.12f)),
-                                                    contentAlignment = Alignment.Center
-                                                ) {
-                                                    Icon(
-                                                        imageVector = if (isKnownCloudPortal) Icons.Default.Language else Icons.Default.Router,
-                                                        contentDescription = null,
-                                                        tint = RouterBlue,
-                                                        modifier = Modifier.size(20.dp)
+                                                Icon(
+                                                    imageVector = if (isPlatformSaved) Icons.Default.Language else Icons.Default.Router,
+                                                    contentDescription = null,
+                                                    tint = RouterBlue,
+                                                    modifier = Modifier.size(20.dp)
+                                                )
+                                            }
+                                            Column {
+                                                Text(
+                                                    text = router.name,
+                                                    style = MaterialTheme.typography.bodyMedium,
+                                                    fontWeight = FontWeight.Bold,
+                                                    maxLines = 1,
+                                                    overflow = TextOverflow.Ellipsis
+                                                )
+                                                Text(
+                                                    text = "${router.ipAddress} • ${router.username}",
+                                                    style = MaterialTheme.typography.labelSmall,
+                                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                                    fontFamily = FontFamily.Monospace,
+                                                    maxLines = 1,
+                                                    overflow = TextOverflow.Ellipsis
+                                                )
+                                            }
+                                        }
+
+                                        Row(
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            horizontalArrangement = Arrangement.spacedBy(4.dp)
+                                        ) {
+                                            Button(
+                                                onClick = {
+                                                    username = router.username
+                                                    if (router.password.isNotBlank()) password = router.password
+                                                    val targetPort = if (router.port > 0) router.port else if (isPlatformSaved) 443 else 8728
+                                                    val config = RouterConnectionConfig(
+                                                        id = router.id,
+                                                        name = router.name,
+                                                        ipAddress = router.ipAddress,
+                                                        port = targetPort,
+                                                        username = router.username,
+                                                        password = router.password,
+                                                        useHttps = router.useHttps,
+                                                        autoDetectProtocol = true,
+                                                        isDemoMode = false,
+                                                        directApiOnly = !isPlatformSaved && router.connectionKind != "API_VIA_PLATFORM",
+                                                        preferWebPortal = router.connectionKind == "WEB_PORTAL"
                                                     )
-                                                }
-                                                Column {
-                                                    Text(
-                                                        text = router.name,
-                                                        style = MaterialTheme.typography.bodyMedium,
-                                                        fontWeight = FontWeight.Bold,
-                                                        maxLines = 1,
-                                                        overflow = TextOverflow.Ellipsis
-                                                    )
-                                                    Text(
-                                                        text = "${router.ipAddress} • ${router.username}",
-                                                        style = MaterialTheme.typography.labelSmall,
-                                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                                        fontFamily = FontFamily.Monospace,
-                                                        maxLines = 1,
-                                                        overflow = TextOverflow.Ellipsis
-                                                    )
-                                                }
+                                                    viewModel.connectToRouter(config, saveToFavorites = true, context = context)
+                                                },
+                                                shape = RoundedCornerShape(10.dp),
+                                                colors = ButtonDefaults.buttonColors(
+                                                    containerColor = if (isSyncedReady) StatusActiveGreen else RouterBlue
+                                                ),
+                                                contentPadding = PaddingValues(horizontal = 14.dp, vertical = 6.dp),
+                                                modifier = Modifier
+                                                    .minimumInteractiveComponentSize()
+                                                    .testTag("saved_router_connect_btn_${router.id}")
+                                            ) {
+                                                Icon(
+                                                    imageVector = Icons.Default.Login,
+                                                    contentDescription = null,
+                                                    modifier = Modifier.size(15.dp)
+                                                )
+                                                Spacer(modifier = Modifier.width(5.dp))
+                                                Text(
+                                                    text = "دخول",
+                                                    fontSize = 12.sp,
+                                                    fontWeight = FontWeight.Bold
+                                                )
                                             }
 
-                                            Row(
-                                                verticalAlignment = Alignment.CenterVertically,
-                                                horizontalArrangement = Arrangement.spacedBy(4.dp)
-                                            ) {
-                                                Button(
-                                                    onClick = {
-                                                        username = router.username
-                                                        if (router.password.isNotBlank()) password = router.password
-                                                        val targetPort = if (router.port > 0) router.port else 8728
-                                                        val config = RouterConnectionConfig(
-                                                            id = router.id,
-                                                            name = router.name,
-                                                            ipAddress = router.ipAddress,
-                                                            port = targetPort,
-                                                            username = router.username,
-                                                            password = router.password,
-                                                            useHttps = router.useHttps,
-                                                            autoDetectProtocol = true,
-                                                            isDemoMode = false,
-                                                            directApiOnly = !isKnownCloudPortal,
-                                                            preferWebPortal = isKnownCloudPortal
-                                                        )
-                                                        viewModel.connectToRouter(config, saveToFavorites = true, context = context)
-                                                    },
-                                                    shape = RoundedCornerShape(8.dp),
-                                                    colors = ButtonDefaults.buttonColors(
-                                                        containerColor = if (hasAnyCache) StatusActiveGreen else RouterBlue
-                                                    ),
-                                                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
-                                                    modifier = Modifier.height(36.dp)
-                                                ) {
-                                                    Icon(
-                                                        imageVector = if (hasAnyCache) Icons.Default.Bolt else Icons.Default.Login,
-                                                        contentDescription = null,
-                                                        modifier = Modifier.size(14.dp)
-                                                    )
-                                                    Spacer(modifier = Modifier.width(4.dp))
-                                                    Text(
-                                                        text = if (isKnownCloudPortal) "فتح المنصة" else if (hasAnyCache) "⚡ دخول" else "اتصال",
-                                                        fontSize = 11.sp,
-                                                        fontWeight = FontWeight.Bold
-                                                    )
-                                                }
-
+                                            if (canEditRouters) {
                                                 IconButton(
                                                     onClick = { viewModel.deleteSavedRouter(router.id) },
-                                                    modifier = Modifier.minimumInteractiveComponentSize()
+                                                    modifier = Modifier
+                                                        .minimumInteractiveComponentSize()
+                                                        .testTag("saved_router_delete_btn_${router.id}")
                                                 ) {
                                                     Icon(
                                                         imageVector = Icons.Default.Delete,
@@ -2072,95 +1984,77 @@ fun ConnectRouterScreen(
                                                 }
                                             }
                                         }
+                                    }
 
-                                        if (cacheSummary != null) {
-                                            Surface(
-                                                color = StatusActiveGreen.copy(alpha = 0.08f),
-                                                shape = RoundedCornerShape(8.dp),
-                                                border = BorderStroke(0.6.dp, StatusActiveGreen.copy(alpha = 0.3f)),
-                                                modifier = Modifier.fillMaxWidth()
-                                            ) {
-                                                Row(
-                                                    modifier = Modifier
-                                                        .fillMaxWidth()
-                                                        .padding(horizontal = 8.dp, vertical = 5.dp),
-                                                    horizontalArrangement = Arrangement.SpaceBetween,
-                                                    verticalAlignment = Alignment.CenterVertically
-                                                ) {
-                                                    Row(
-                                                        verticalAlignment = Alignment.CenterVertically,
-                                                        horizontalArrangement = Arrangement.spacedBy(4.dp)
-                                                    ) {
-                                                        Icon(
-                                                            imageVector = Icons.Default.Speed,
-                                                            contentDescription = null,
-                                                            tint = StatusActiveGreen,
-                                                            modifier = Modifier.size(12.dp)
-                                                        )
-                                                        Text(
-                                                            text = "كاش النظام: ${cacheSummary?.cardsCount} كرت • ${cacheSummary?.profilesCount} باقة",
-                                                            fontSize = 10.sp,
-                                                            fontWeight = FontWeight.SemiBold,
-                                                            color = StatusActiveGreen
-                                                        )
-                                                    }
-                                                    Text(
-                                                        text = cacheSummary?.formattedTime ?: "",
-                                                        fontSize = 9.sp,
-                                                        color = MaterialTheme.colorScheme.outline
-                                                    )
-                                                }
+                                    Surface(
+                                        color = if (isSyncedReady) {
+                                            StatusActiveGreen.copy(alpha = 0.08f)
+                                        } else {
+                                            MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.55f)
+                                        },
+                                        shape = RoundedCornerShape(8.dp),
+                                        border = BorderStroke(
+                                            0.6.dp,
+                                            if (isSyncedReady) {
+                                                StatusActiveGreen.copy(alpha = 0.3f)
+                                            } else {
+                                                MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f)
                                             }
-                                        } else if (isKnownCloudPortal && portalCacheMeta != null) {
-                                            val meta = portalCacheMeta!!
-                                            Surface(
-                                                color = Color(0xFFFFF3E0),
-                                                shape = RoundedCornerShape(8.dp),
-                                                border = BorderStroke(0.6.dp, Color(0xFFFB8C00)),
-                                                modifier = Modifier.fillMaxWidth()
+                                        ),
+                                        modifier = Modifier.fillMaxWidth()
+                                    ) {
+                                        Row(
+                                            modifier = Modifier
+                                                .fillMaxWidth()
+                                                .padding(horizontal = 8.dp, vertical = 5.dp),
+                                            horizontalArrangement = Arrangement.SpaceBetween,
+                                            verticalAlignment = Alignment.CenterVertically
+                                        ) {
+                                            Row(
+                                                verticalAlignment = Alignment.CenterVertically,
+                                                horizontalArrangement = Arrangement.spacedBy(5.dp),
+                                                modifier = Modifier.weight(1f)
                                             ) {
-                                                Row(
-                                                    modifier = Modifier
-                                                        .fillMaxWidth()
-                                                        .padding(horizontal = 8.dp, vertical = 5.dp),
-                                                    horizontalArrangement = Arrangement.SpaceBetween,
-                                                    verticalAlignment = Alignment.CenterVertically
-                                                ) {
-                                                    Row(
-                                                        verticalAlignment = Alignment.CenterVertically,
-                                                        horizontalArrangement = Arrangement.spacedBy(4.dp),
-                                                        modifier = Modifier.weight(1f)
-                                                    ) {
-                                                        Icon(
-                                                            imageVector = Icons.Default.CloudOff,
-                                                            contentDescription = null,
-                                                            tint = Color(0xFFE65100),
-                                                            modifier = Modifier.size(12.dp)
-                                                        )
-                                                        Text(
-                                                            text = if (meta.hasValidArchive) {
-                                                                "منصة ويب محفوظة للتصفح أوفلاين"
-                                                            } else {
-                                                                "منصة ويب خارجية"
-                                                            },
-                                                            fontSize = 10.sp,
-                                                            fontWeight = FontWeight.SemiBold,
-                                                            color = Color(0xFF6D3500)
-                                                        )
-                                                    }
-                                                    if (meta.lastSavedTime > 0L) {
-                                                        Text(
-                                                            text = WebPortalCacheManager.formatSavedTimeAr(meta.lastSavedTime),
-                                                            fontSize = 9.sp,
-                                                            color = Color(0xFF8D4E00)
-                                                        )
-                                                    }
+                                                Icon(
+                                                    imageVector = Icons.Default.CloudDone,
+                                                    contentDescription = null,
+                                                    tint = if (isSyncedReady) StatusActiveGreen else RouterBlue,
+                                                    modifier = Modifier.size(13.dp)
+                                                )
+                                                Text(
+                                                    text = when {
+                                                        cacheSummary != null ->
+                                                            "متزامن محلياً وسحابياً • ${cacheSummary?.cardsCount} كرت • ${cacheSummary?.profilesCount} باقة"
+                                                        isSyncedReady ->
+                                                            "متزامن محلياً وسحابياً • جاهز للاتصال والعمل أوفلاين"
+                                                        isPlatformSaved ->
+                                                            "منصة محفوظة • متزامن مع السحابة"
+                                                        else ->
+                                                            "شبكة محفوظة • متزامن مع السحابة"
+                                                    },
+                                                    fontSize = 10.sp,
+                                                    fontWeight = FontWeight.SemiBold,
+                                                    color = if (isSyncedReady) StatusActiveGreen else MaterialTheme.colorScheme.onSurfaceVariant,
+                                                    maxLines = 1,
+                                                    overflow = TextOverflow.Ellipsis
+                                                )
+                                            }
+                                            val syncedTimeLabel = cacheSummary?.formattedTime?.takeIf { it.isNotBlank() }
+                                                ?: portalCacheMeta?.lastSavedTime?.takeIf { it > 0L }?.let {
+                                                    WebPortalCacheManager.formatSavedTimeAr(it)
                                                 }
+                                            if (!syncedTimeLabel.isNullOrBlank()) {
+                                                Text(
+                                                    text = syncedTimeLabel,
+                                                    fontSize = 9.sp,
+                                                    color = MaterialTheme.colorScheme.outline
+                                                )
                                             }
                                         }
                                     }
                                 }
                             }
+                        }
                         }
                     }
                 }

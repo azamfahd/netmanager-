@@ -28,10 +28,47 @@
         "password": { "type": "string" },
         "useHttps": { "type": "boolean" },
         "lastConnectedTime": { "type": "integer" },
+        "connectionKind": { "type": "string", "enum": ["AUTO_MIKROTIK", "API_VIA_PLATFORM", "SESSION_EXTRACTED", "WEB_PORTAL"] },
+        "platformBaseUrl": { "type": "string" },
+        "platformEndpointsJson": { "type": "string" },
+        "platformMode": { "type": "boolean" },
+        "inventorySyncedAt": { "type": "integer" },
         "createdAt": { "type": "string", "format": "date-time" },
         "updatedAt": { "type": "string", "format": "date-time" }
       },
       "required": ["userId", "localId", "name", "ipAddress", "port", "username", "useHttps", "lastConnectedTime", "createdAt", "updatedAt"]
+    },
+    "CloudRouterInventory": {
+      "title": "CloudRouterInventory",
+      "description": "Synced full MikroTik/custom-platform inventory snapshot (cards, profiles, nodes, servers, resource) per router.",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string" },
+        "routerKey": { "type": "string" },
+        "routerIp": { "type": "string" },
+        "routerName": { "type": "string" },
+        "connectionKind": { "type": "string", "enum": ["AUTO_MIKROTIK", "API_VIA_PLATFORM", "SESSION_EXTRACTED", "WEB_PORTAL"] },
+        "platformBaseUrl": { "type": "string" },
+        "platformEndpointsJson": { "type": "string" },
+        "cardsCount": { "type": "integer" },
+        "profilesCount": { "type": "integer" },
+        "nodesCount": { "type": "integer" },
+        "cardsJson": { "type": "string" },
+        "profilesJson": { "type": "string" },
+        "nodesJson": { "type": "string" },
+        "serversJson": { "type": "string" },
+        "resourceJson": { "type": "string" },
+        "snapshotTimestamp": { "type": "integer" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "userId", "routerKey", "routerIp", "routerName", "connectionKind",
+        "platformBaseUrl", "platformEndpointsJson",
+        "cardsCount", "profilesCount", "nodesCount",
+        "cardsJson", "profilesJson", "nodesJson", "serversJson", "resourceJson",
+        "snapshotTimestamp", "createdAt", "updatedAt"
+      ]
     },
     "CloudPosAgent": {
       "title": "CloudPosAgent",
@@ -175,25 +212,223 @@
         "updatedAt": { "type": "string", "format": "date-time" }
       },
       "required": [
-        "userId",
-        "email",
-        "displayName",
-        "licenseStatus",
-        "trialStartedAt",
-        "trialDays",
-        "approvedPlanDays",
-        "approvedPlanLabel",
-        "requestStatus",
-        "requestedPlanKey",
-        "requestedDays",
-        "requestedPlanLabel",
-        "contactPhone",
-        "requestNote",
-        "adminNote",
-        "approvedByEmail",
-        "createdAt",
-        "updatedAt"
+        "userId", "email", "displayName", "licenseStatus", "trialStartedAt", "trialDays",
+        "approvedPlanDays", "approvedPlanLabel", "requestStatus", "requestedPlanKey",
+        "requestedDays", "requestedPlanLabel", "contactPhone", "requestNote",
+        "adminNote", "approvedByEmail", "createdAt", "updatedAt"
       ]
+    },
+    "CloudWorkspaceInvite": {
+      "title": "CloudWorkspaceInvite",
+      "description": "Owner-issued sub-user invitation with email, optional invite code, role template, permissions, router scope, and credit cap.",
+      "type": "object",
+      "properties": {
+        "ownerUid": { "type": "string" },
+        "ownerEmail": { "type": "string" },
+        "ownerDisplayName": { "type": "string" },
+        "workspaceName": { "type": "string" },
+        "memberEmail": { "type": "string" },
+        "memberDisplayName": { "type": "string" },
+        "memberUid": { "type": "string" },
+        "inviteCode": { "type": "string" },
+        "roleTemplate": { "type": "string", "enum": ["DISTRIBUTOR", "TECHNICIAN", "ACCOUNTANT", "SUPERVISOR", "CUSTOM"] },
+        "permissions": { "type": "array" },
+        "allowedRouterKeys": { "type": "array" },
+        "creditLimit": { "type": "number" },
+        "creditLimitEnforced": { "type": "boolean" },
+        "discountPercent": { "type": "number" },
+        "status": { "type": "string", "enum": ["INVITED", "ACTIVE", "SUSPENDED", "REVOKED"] },
+        "parentLicenseStatus": { "type": "string", "enum": ["TRIAL", "ACTIVE", "EXPIRED", "SUSPENDED"] },
+        "parentExpiresAtMs": { "type": "integer" },
+        "claimedAt": { "type": "string", "format": "date-time" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "ownerUid", "ownerEmail", "ownerDisplayName", "workspaceName", "memberEmail",
+        "memberDisplayName", "memberUid", "inviteCode", "roleTemplate", "permissions",
+        "allowedRouterKeys", "creditLimit", "creditLimitEnforced", "discountPercent",
+        "status", "parentLicenseStatus", "parentExpiresAtMs", "createdAt", "updatedAt"
+      ]
+    },
+    "CloudMemberBinding": {
+      "title": "CloudMemberBinding",
+      "description": "Fast per-user lookup pointer mapping a signed-in sub-user UID to their active workspace owner UID.",
+      "type": "object",
+      "properties": {
+        "memberUid": { "type": "string" },
+        "ownerUid": { "type": "string" },
+        "inviteId": { "type": "string" },
+        "workspaceName": { "type": "string" },
+        "roleTemplate": { "type": "string" },
+        "status": { "type": "string", "enum": ["ACTIVE", "SUSPENDED", "REVOKED"] },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["memberUid", "ownerUid", "inviteId", "workspaceName", "roleTemplate", "status", "createdAt", "updatedAt"]
+    },
+    "CloudWorkspaceMember": {
+      "title": "CloudWorkspaceMember",
+      "description": "Claimed workspace sub-user permissions, router scope, cashbox balance, and credit limit.",
+      "type": "object",
+      "properties": {
+        "ownerUid": { "type": "string" },
+        "memberUid": { "type": "string" },
+        "inviteId": { "type": "string" },
+        "memberEmail": { "type": "string" },
+        "memberDisplayName": { "type": "string" },
+        "workspaceName": { "type": "string" },
+        "roleTemplate": { "type": "string", "enum": ["DISTRIBUTOR", "TECHNICIAN", "ACCOUNTANT", "SUPERVISOR", "CUSTOM"] },
+        "permissions": { "type": "array" },
+        "allowedRouterKeys": { "type": "array" },
+        "creditLimit": { "type": "number" },
+        "creditLimitEnforced": { "type": "boolean" },
+        "discountPercent": { "type": "number" },
+        "totalAssignedAmount": { "type": "number" },
+        "totalSoldAmount": { "type": "number" },
+        "totalSettledAmount": { "type": "number" },
+        "assignedCardsCount": { "type": "integer" },
+        "soldCardsCount": { "type": "integer" },
+        "status": { "type": "string", "enum": ["ACTIVE", "SUSPENDED", "REVOKED"] },
+        "parentLicenseStatus": { "type": "string", "enum": ["TRIAL", "ACTIVE", "EXPIRED", "SUSPENDED"] },
+        "parentExpiresAtMs": { "type": "integer" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "ownerUid", "memberUid", "inviteId", "memberEmail", "memberDisplayName", "workspaceName",
+        "roleTemplate", "permissions", "allowedRouterKeys", "creditLimit", "creditLimitEnforced",
+        "discountPercent", "totalAssignedAmount", "totalSoldAmount", "totalSettledAmount",
+        "assignedCardsCount", "soldCardsCount", "status", "parentLicenseStatus", "parentExpiresAtMs",
+        "createdAt", "updatedAt"
+      ]
+    },
+    "CloudSettlementRequest": {
+      "title": "CloudSettlementRequest",
+      "description": "Sub-user cashbox settlement request pending confirmation by workspace owner.",
+      "type": "object",
+      "properties": {
+        "ownerUid": { "type": "string" },
+        "memberUid": { "type": "string" },
+        "memberEmail": { "type": "string" },
+        "memberName": { "type": "string" },
+        "amount": { "type": "number" },
+        "note": { "type": "string" },
+        "status": { "type": "string", "enum": ["PENDING", "APPROVED", "REJECTED"] },
+        "ownerNote": { "type": "string" },
+        "processedAt": { "type": "string", "format": "date-time" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["ownerUid", "memberUid", "memberEmail", "memberName", "amount", "note", "status", "ownerNote", "createdAt", "updatedAt"]
+    },
+    "CloudAssignedQuotaCard": {
+      "title": "CloudAssignedQuotaCard",
+      "description": "Voucher card quota assigned to a sub-user cashbox for online/offline selling.",
+      "type": "object",
+      "properties": {
+        "ownerUid": { "type": "string" },
+        "memberUid": { "type": "string" },
+        "memberEmail": { "type": "string" },
+        "memberName": { "type": "string" },
+        "routerKey": { "type": "string" },
+        "routerIp": { "type": "string" },
+        "cardName": { "type": "string" },
+        "cardPassword": { "type": "string" },
+        "profileName": { "type": "string" },
+        "batchId": { "type": "string" },
+        "priceAmount": { "type": "number" },
+        "discountPercent": { "type": "number" },
+        "sold": { "type": "boolean" },
+        "soldAt": { "type": "integer" },
+        "assignedAt": { "type": "integer" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "ownerUid", "memberUid", "memberEmail", "memberName", "routerKey", "routerIp",
+        "cardName", "cardPassword", "profileName", "batchId", "priceAmount", "discountPercent",
+        "sold", "soldAt", "assignedAt", "createdAt", "updatedAt"
+      ]
+    },
+    "CloudSharedRouter": {
+      "title": "CloudSharedRouter",
+      "description": "Workspace router profile shared with authorized sub-users.",
+      "type": "object",
+      "properties": {
+        "ownerUid": { "type": "string" },
+        "routerKey": { "type": "string" },
+        "name": { "type": "string" },
+        "ipAddress": { "type": "string" },
+        "port": { "type": "integer" },
+        "username": { "type": "string" },
+        "password": { "type": "string" },
+        "useHttps": { "type": "boolean" },
+        "connectionKind": { "type": "string", "enum": ["AUTO_MIKROTIK", "API_VIA_PLATFORM", "SESSION_EXTRACTED", "WEB_PORTAL"] },
+        "platformBaseUrl": { "type": "string" },
+        "platformEndpointsJson": { "type": "string" },
+        "platformMode": { "type": "boolean" },
+        "allowedMemberUids": { "type": "array" },
+        "lastSyncedAt": { "type": "integer" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "ownerUid", "routerKey", "name", "ipAddress", "port", "username", "password", "useHttps",
+        "connectionKind", "platformBaseUrl", "platformEndpointsJson", "platformMode",
+        "allowedMemberUids", "lastSyncedAt", "createdAt", "updatedAt"
+      ]
+    },
+    "CloudSharedInventory": {
+      "title": "CloudSharedInventory",
+      "description": "Workspace router inventory shared with authorized sub-users.",
+      "type": "object",
+      "properties": {
+        "ownerUid": { "type": "string" },
+        "routerKey": { "type": "string" },
+        "routerIp": { "type": "string" },
+        "routerName": { "type": "string" },
+        "connectionKind": { "type": "string", "enum": ["AUTO_MIKROTIK", "API_VIA_PLATFORM", "SESSION_EXTRACTED", "WEB_PORTAL"] },
+        "platformBaseUrl": { "type": "string" },
+        "platformEndpointsJson": { "type": "string" },
+        "cardsCount": { "type": "integer" },
+        "profilesCount": { "type": "integer" },
+        "nodesCount": { "type": "integer" },
+        "cardsJson": { "type": "string" },
+        "profilesJson": { "type": "string" },
+        "nodesJson": { "type": "string" },
+        "serversJson": { "type": "string" },
+        "resourceJson": { "type": "string" },
+        "allowedMemberUids": { "type": "array" },
+        "snapshotTimestamp": { "type": "integer" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "ownerUid", "routerKey", "routerIp", "routerName", "connectionKind",
+        "platformBaseUrl", "platformEndpointsJson", "cardsCount", "profilesCount", "nodesCount",
+        "cardsJson", "profilesJson", "nodesJson", "serversJson", "resourceJson",
+        "allowedMemberUids", "snapshotTimestamp", "createdAt", "updatedAt"
+      ]
+    },
+    "CloudWorkspaceActivity": {
+      "title": "CloudWorkspaceActivity",
+      "description": "Sub-user attributed audit log inside a workspace.",
+      "type": "object",
+      "properties": {
+        "ownerUid": { "type": "string" },
+        "actorUid": { "type": "string" },
+        "actorEmail": { "type": "string" },
+        "actorName": { "type": "string" },
+        "actorRole": { "type": "string" },
+        "actionType": { "type": "string" },
+        "targetName": { "type": "string" },
+        "description": { "type": "string" },
+        "amount": { "type": "number" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["ownerUid", "actorUid", "actorEmail", "actorName", "actorRole", "actionType", "targetName", "description", "amount", "createdAt", "updatedAt"]
     }
   },
   "firestore": {
@@ -201,13 +436,49 @@
       "schema": { "$ref": "#/entities/UserSubscription" },
       "description": "User subscription licenses, 3-day free trials, and activation requests keyed by Firebase Auth UID."
     },
+    "/workspace_invites/{inviteId}": {
+      "schema": { "$ref": "#/entities/CloudWorkspaceInvite" },
+      "description": "Owner-issued invitations for sub-users keyed by deterministic invite ID."
+    },
+    "/member_bindings/{memberUid}": {
+      "schema": { "$ref": "#/entities/CloudMemberBinding" },
+      "description": "Fast lookup pointer linking a sub-user UID to their workspace owner UID."
+    },
+    "/workspaces/{ownerUid}/members/{memberUid}": {
+      "schema": { "$ref": "#/entities/CloudWorkspaceMember" },
+      "description": "Claimed sub-user permissions, router scope, and cashbox counters."
+    },
+    "/workspaces/{ownerUid}/settlement_requests/{requestId}": {
+      "schema": { "$ref": "#/entities/CloudSettlementRequest" },
+      "description": "Cashbox settlement requests sent by sub-users and confirmed by workspace owner."
+    },
+    "/workspaces/{ownerUid}/assigned_quotas/{quotaDocId}": {
+      "schema": { "$ref": "#/entities/CloudAssignedQuotaCard" },
+      "description": "Card quotas assigned by owner to sub-user cashboxes."
+    },
+    "/workspaces/{ownerUid}/shared_routers/{routerId}": {
+      "schema": { "$ref": "#/entities/CloudSharedRouter" },
+      "description": "Workspace router configs shared with authorized sub-users."
+    },
+    "/workspaces/{ownerUid}/shared_inventories/{routerId}": {
+      "schema": { "$ref": "#/entities/CloudSharedInventory" },
+      "description": "Workspace router inventories shared with authorized sub-users."
+    },
+    "/workspaces/{ownerUid}/member_activity/{activityId}": {
+      "schema": { "$ref": "#/entities/CloudWorkspaceActivity" },
+      "description": "Audit log entries attributed to sub-users in the workspace."
+    },
     "/users/{userId}/profile/{profileId}": {
       "schema": { "$ref": "#/entities/CloudUserProfile" },
       "description": "Per-user sync account metadata document ('account')."
     },
     "/users/{userId}/saved_routers/{routerId}": {
       "schema": { "$ref": "#/entities/CloudSavedRouter" },
-      "description": "User-owned saved MikroTik router profiles."
+      "description": "User-owned saved MikroTik router and custom platform profiles."
+    },
+    "/users/{userId}/router_inventories/{routerId}": {
+      "schema": { "$ref": "#/entities/CloudRouterInventory" },
+      "description": "User-owned full imported router and custom platform inventory snapshots."
     },
     "/users/{userId}/pos_agents/{agentId}": {
       "schema": { "$ref": "#/entities/CloudPosAgent" },

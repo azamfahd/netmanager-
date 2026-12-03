@@ -83,7 +83,8 @@ object RouterCacheManager {
         nodes: List<NetworkNode>,
         logs: List<SystemLogEntry>,
         ipBindings: List<IpBinding> = emptyList(),
-        isDemo: Boolean = false
+        isDemo: Boolean = false,
+        timestampOverride: Long = System.currentTimeMillis()
     ) {
         if (!isDemo && !hasMeaningfulRouterData(resource, cards, profiles, activeUsers, servers, nodes, logs)) {
             return
@@ -92,7 +93,7 @@ object RouterCacheManager {
             val root = JSONObject().apply {
                 put("ipAddress", ipAddress)
                 put("routerName", routerName)
-                put("timestamp", System.currentTimeMillis())
+                put("timestamp", timestampOverride)
                 put("isDemo", isDemo)
                 
                 put("resource", JSONObject().apply {
@@ -743,6 +744,299 @@ object RouterCacheManager {
             snapshot.ipBindings.isNotEmpty() ||
             snapshot.resource.boardName.isNotBlank() ||
             snapshot.resource.version.isNotBlank()
+    }
+
+    fun serializeResourceJson(resource: RouterResource): String = JSONObject().apply {
+        put("uptime", resource.uptime)
+        put("version", resource.version)
+        put("boardName", resource.boardName)
+        put("cpuLoad", resource.cpuLoad)
+        put("freeMemoryBytes", resource.freeMemoryBytes)
+        put("totalMemoryBytes", resource.totalMemoryBytes)
+        put("architecture", resource.architecture)
+        put("rxSpeedKbps", resource.rxSpeedKbps)
+        put("txSpeedKbps", resource.txSpeedKbps)
+        put("voltage", resource.voltage)
+        put("temperature", resource.temperature)
+        put("cpuFrequency", resource.cpuFrequency)
+        put("hddFreeBytes", resource.hddFreeBytes)
+    }.toString()
+
+    fun parseResourceJson(raw: String): RouterResource {
+        if (raw.isBlank()) return RouterResource()
+        val resObj = runCatching { JSONObject(raw) }.getOrNull() ?: return RouterResource()
+        return RouterResource(
+            uptime = resObj.optString("uptime", ""),
+            version = resObj.optString("version", ""),
+            boardName = resObj.optString("boardName", ""),
+            cpuLoad = resObj.optInt("cpuLoad", 0),
+            freeMemoryBytes = resObj.optLong("freeMemoryBytes", 0L),
+            totalMemoryBytes = resObj.optLong("totalMemoryBytes", 0L),
+            architecture = resObj.optString("architecture", ""),
+            rxSpeedKbps = resObj.optDouble("rxSpeedKbps", 0.0),
+            txSpeedKbps = resObj.optDouble("txSpeedKbps", 0.0),
+            voltage = resObj.optString("voltage", ""),
+            temperature = resObj.optString("temperature", ""),
+            cpuFrequency = resObj.optString("cpuFrequency", ""),
+            hddFreeBytes = resObj.optLong("hddFreeBytes", 0L)
+        )
+    }
+
+    fun serializeCardsJson(cards: List<HotspotCard>, maxBytes: Int = 720_000): String {
+        val arr = JSONArray()
+        for (c in cards) {
+            val item = JSONObject().apply {
+                put("id", c.id)
+                put("name", c.name)
+                put("password", c.password)
+                put("profile", c.profile)
+                put("uptime", c.uptime)
+                put("bytesIn", c.bytesIn)
+                put("bytesOut", c.bytesOut)
+                put("limitUptime", c.limitUptime)
+                put("limitBytesTotal", c.limitBytesTotal)
+                put("comment", c.comment)
+                put("disabled", c.disabled)
+                put("price", c.price)
+                put("posAgent", c.posAgent)
+                put("cardType", c.cardType)
+                put("createdAtHint", c.createdAtHint)
+            }
+            arr.put(item)
+            if (arr.length() % 50 == 0 && arr.toString().length > maxBytes) {
+                break
+            }
+        }
+        var out = arr.toString()
+        while (out.length > maxBytes && arr.length() > 0) {
+            arr.remove(arr.length() - 1)
+            out = arr.toString()
+        }
+        return out
+    }
+
+    fun parseCardsJson(raw: String): List<HotspotCard> {
+        if (raw.isBlank()) return emptyList()
+        val arr = runCatching { JSONArray(raw) }.getOrNull() ?: return emptyList()
+        return buildList {
+            for (i in 0 until arr.length()) {
+                val o = arr.optJSONObject(i) ?: continue
+                add(
+                    HotspotCard(
+                        id = o.optString("id", ""),
+                        name = o.optString("name", ""),
+                        password = o.optString("password", ""),
+                        profile = o.optString("profile", ""),
+                        uptime = o.optString("uptime", ""),
+                        bytesIn = o.optLong("bytesIn", 0L),
+                        bytesOut = o.optLong("bytesOut", 0L),
+                        limitUptime = o.optString("limitUptime", ""),
+                        limitBytesTotal = o.optLong("limitBytesTotal", 0L),
+                        comment = o.optString("comment", ""),
+                        disabled = o.optBoolean("disabled", false),
+                        price = o.optString("price", ""),
+                        posAgent = o.optString("posAgent", ""),
+                        cardType = o.optString("cardType", "hotspot"),
+                        createdAtHint = o.optLong("createdAtHint", 0L)
+                    )
+                )
+            }
+        }
+    }
+
+    fun serializeProfilesJson(profiles: List<HotspotProfile>, maxBytes: Int = 115_000): String {
+        val arr = JSONArray()
+        for (p in profiles) {
+            arr.put(JSONObject().apply {
+                put("id", p.id)
+                put("name", p.name)
+                put("sharedUsers", p.sharedUsers)
+                put("rateLimit", p.rateLimit)
+                put("sessionTimeout", p.sessionTimeout)
+                put("keepaliveTimeout", p.keepaliveTimeout)
+                put("uploadLimit", p.uploadLimit)
+                put("downloadLimit", p.downloadLimit)
+                put("validity", p.validity)
+                put("price", p.price)
+                put("dataLimit", p.dataLimit)
+                put("source", p.source)
+                put("comment", p.comment)
+                put("priceNumber", p.priceNumber)
+                put("costPrice", p.costPrice)
+            })
+        }
+        var out = arr.toString()
+        while (out.length > maxBytes && arr.length() > 0) {
+            arr.remove(arr.length() - 1)
+            out = arr.toString()
+        }
+        return out
+    }
+
+    fun parseProfilesJson(raw: String): List<HotspotProfile> {
+        if (raw.isBlank()) return emptyList()
+        val arr = runCatching { JSONArray(raw) }.getOrNull() ?: return emptyList()
+        return buildList {
+            for (i in 0 until arr.length()) {
+                val o = arr.optJSONObject(i) ?: continue
+                add(
+                    HotspotProfile(
+                        id = o.optString("id", ""),
+                        name = o.optString("name", ""),
+                        sharedUsers = o.optInt("sharedUsers", 1),
+                        rateLimit = o.optString("rateLimit", ""),
+                        sessionTimeout = o.optString("sessionTimeout", "1d"),
+                        keepaliveTimeout = o.optString("keepaliveTimeout", "5m"),
+                        uploadLimit = o.optString("uploadLimit", ""),
+                        downloadLimit = o.optString("downloadLimit", ""),
+                        validity = o.optString("validity", ""),
+                        price = o.optString("price", ""),
+                        dataLimit = o.optString("dataLimit", ""),
+                        source = o.optString("source", "hotspot"),
+                        comment = o.optString("comment", ""),
+                        priceNumber = o.optDouble("priceNumber", 0.0),
+                        costPrice = o.optDouble("costPrice", 0.0)
+                    )
+                )
+            }
+        }
+    }
+
+    fun serializeNodesJson(nodes: List<NetworkNode>, maxBytes: Int = 115_000): String {
+        val arr = JSONArray()
+        for (n in nodes) {
+            arr.put(JSONObject().apply {
+                put("id", n.id)
+                put("name", n.name)
+                put("ipAddress", n.ipAddress)
+                put("macAddress", n.macAddress)
+                put("interfaceName", n.interfaceName)
+                put("model", n.model)
+                put("role", n.role)
+                put("nodeType", n.nodeType.name)
+                put("status", n.status.name)
+                put("parentTowerId", n.parentTowerId ?: "")
+                put("parentTowerName", n.parentTowerName ?: "")
+                put("isOnline", n.isOnline)
+                put("pingMs", n.pingMs)
+                put("connectedUsers", n.connectedUsers)
+                put("uptime", n.uptime)
+                put("rxSpeedKbps", n.rxSpeedKbps)
+                put("txSpeedKbps", n.txSpeedKbps)
+                put("totalBytesConsumed", n.totalBytesConsumed)
+                put("signalDbm", n.signalDbm)
+                put("location", n.location)
+                put("cpuLoadPercent", n.cpuLoadPercent)
+                put("memoryUsagePercent", n.memoryUsagePercent)
+                put("temperature", n.temperature)
+                put("voltage", n.voltage)
+                put("frequency", n.frequency)
+                put("channelWidth", n.channelWidth)
+                put("ssid", n.ssid)
+                put("firmwareVersion", n.firmwareVersion)
+                put("vlanId", n.vlanId ?: -1)
+                put("parentInterface", n.parentInterface ?: "")
+                put("lastSeenTime", n.lastSeenTime)
+                put("lastCheckTime", n.lastCheckTime)
+            })
+        }
+        var out = arr.toString()
+        while (out.length > maxBytes && arr.length() > 0) {
+            arr.remove(arr.length() - 1)
+            out = arr.toString()
+        }
+        return out
+    }
+
+    fun parseNodesJson(raw: String): List<NetworkNode> {
+        if (raw.isBlank()) return emptyList()
+        val arr = runCatching { JSONArray(raw) }.getOrNull() ?: return emptyList()
+        return buildList {
+            for (i in 0 until arr.length()) {
+                val o = arr.optJSONObject(i) ?: continue
+                val nType = runCatching { NetworkNodeType.valueOf(o.optString("nodeType")) }.getOrDefault(NetworkNodeType.DISTRIBUTION)
+                val isOn = o.optBoolean("isOnline", true)
+                val nStatus = runCatching { NodeStatus.valueOf(o.optString("status")) }.getOrDefault(if (isOn) NodeStatus.ACTIVE else NodeStatus.OFFLINE)
+                add(
+                    NetworkNode(
+                        id = o.optString("id", ""),
+                        name = o.optString("name", ""),
+                        ipAddress = o.optString("ipAddress", ""),
+                        macAddress = o.optString("macAddress", ""),
+                        interfaceName = o.optString("interfaceName", ""),
+                        model = o.optString("model", ""),
+                        role = o.optString("role", ""),
+                        nodeType = nType,
+                        status = nStatus,
+                        parentTowerId = o.optString("parentTowerId", "").ifBlank { null },
+                        parentTowerName = o.optString("parentTowerName", "").ifBlank { null },
+                        isOnline = isOn,
+                        pingMs = o.optLong("pingMs", 0L),
+                        connectedUsers = o.optInt("connectedUsers", 0),
+                        uptime = o.optString("uptime", ""),
+                        rxSpeedKbps = o.optDouble("rxSpeedKbps", 0.0),
+                        txSpeedKbps = o.optDouble("txSpeedKbps", 0.0),
+                        totalBytesConsumed = o.optLong("totalBytesConsumed", 0L),
+                        signalDbm = o.optString("signalDbm", ""),
+                        location = o.optString("location", ""),
+                        cpuLoadPercent = o.optInt("cpuLoadPercent", 0),
+                        memoryUsagePercent = o.optInt("memoryUsagePercent", 0),
+                        temperature = o.optString("temperature", ""),
+                        voltage = o.optString("voltage", ""),
+                        frequency = o.optString("frequency", ""),
+                        channelWidth = o.optString("channelWidth", ""),
+                        ssid = o.optString("ssid", ""),
+                        firmwareVersion = o.optString("firmwareVersion", ""),
+                        vlanId = o.optInt("vlanId", -1).takeIf { it > 0 },
+                        parentInterface = o.optString("parentInterface", "").ifBlank { null },
+                        lastSeenTime = o.optLong("lastSeenTime", 0L),
+                        lastCheckTime = o.optLong("lastCheckTime", 0L)
+                    )
+                )
+            }
+        }
+    }
+
+    fun serializeServersJson(servers: List<HotspotServerInfo>, maxBytes: Int = 55_000): String {
+        val arr = JSONArray()
+        for (s in servers) {
+            arr.put(JSONObject().apply {
+                put("id", s.id)
+                put("name", s.name)
+                put("interfaceName", s.interfaceName)
+                put("profile", s.profile)
+                put("addressPool", s.addressPool)
+                put("addressesPerMac", s.addressesPerMac)
+                put("disabled", s.disabled)
+            })
+        }
+        var out = arr.toString()
+        while (out.length > maxBytes && arr.length() > 0) {
+            arr.remove(arr.length() - 1)
+            out = arr.toString()
+        }
+        return out
+    }
+
+    fun parseServersJson(raw: String): List<HotspotServerInfo> {
+        if (raw.isBlank()) return emptyList()
+        val arr = runCatching { JSONArray(raw) }.getOrNull() ?: return emptyList()
+        return buildList {
+            for (i in 0 until arr.length()) {
+                val o = arr.optJSONObject(i) ?: continue
+                add(
+                    HotspotServerInfo(
+                        id = o.optString("id", ""),
+                        name = o.optString("name", ""),
+                        interfaceName = o.optString("interfaceName", ""),
+                        profile = o.optString("profile", ""),
+                        addressPool = o.optString("addressPool", ""),
+                        addressesPerMac = o.optInt("addressesPerMac", 1),
+                        disabled = o.optBoolean("disabled", false)
+                    )
+                )
+            }
+        }
     }
 }
 

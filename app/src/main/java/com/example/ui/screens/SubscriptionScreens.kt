@@ -300,6 +300,41 @@ fun TrialOrExpiryBanner(
             }
         }
 
+        is LicenseUiState.WorkspaceMemberActive -> {
+            if (licenseUiState.scope.isOverCreditLimit) {
+                Surface(
+                    modifier = modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 12.dp, vertical = 6.dp)
+                        .testTag("credit_limit_warning_banner"),
+                    shape = RoundedCornerShape(14.dp),
+                    color = StatusErrorRed.copy(alpha = 0.11f),
+                    border = BorderStroke(1.dp, StatusErrorRed.copy(alpha = 0.45f))
+                ) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 12.dp, vertical = 8.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        Icon(
+                            imageVector = Icons.Default.Lock,
+                            contentDescription = null,
+                            tint = StatusErrorRed,
+                            modifier = Modifier.size(18.dp)
+                        )
+                        Text(
+                            text = "تم بلوغ سقف الصندوق المالي (${licenseUiState.scope.creditLimit.toInt()}). يرجى إرسال طلب توريد من تبويب «صندوقي».",
+                            style = MaterialTheme.typography.labelSmall,
+                            fontWeight = FontWeight.Bold,
+                            color = StatusErrorRed
+                        )
+                    }
+                }
+            }
+        }
+
         else -> Unit
     }
 }
@@ -312,6 +347,7 @@ fun SubscriptionGateScreen(
     onRefreshStatus: suspend () -> Result<Unit>,
     onSubmitRequest: suspend (SubscriptionPlanOption, String, String) -> Result<Unit>,
     onSignOut: () -> Unit,
+    onRedeemInviteCode: (suspend (String) -> Result<String>)? = null,
     modifier: Modifier = Modifier
 ) {
     val context = LocalContext.current
@@ -323,6 +359,8 @@ fun SubscriptionGateScreen(
     val errorState = licenseUiState as? LicenseUiState.Error
     val record = lockedState?.record
     val isGuestMode = lockedState?.isGuestMode == true
+    val isWorkspaceLocked = lockedState?.reason == ExpirationReason.PARENT_SUBSCRIPTION_ENDED ||
+        lockedState?.reason == ExpirationReason.MEMBER_SUSPENDED
 
     val initialPlan = remember(record?.requestedPlanKey) {
         SubscriptionPlanOption.fromKey(record?.requestedPlanKey) ?: SubscriptionPlanOption.MONTH_1
@@ -330,27 +368,40 @@ fun SubscriptionGateScreen(
     var selectedPlan by remember(initialPlan) { mutableStateOf(initialPlan) }
     var contactPhone by remember(record?.contactPhone) { mutableStateOf(record?.contactPhone.orEmpty()) }
     var requestNote by remember(record?.requestNote) { mutableStateOf(record?.requestNote.orEmpty()) }
+    var inviteCodeInput by remember { mutableStateOf("") }
+    var isRedeemingInvite by remember { mutableStateOf(false) }
     var isSubmitting by remember { mutableStateOf(false) }
     var isRefreshing by remember { mutableStateOf(false) }
     var isSigningIn by remember { mutableStateOf(false) }
 
     val headerTint = when {
         errorState != null -> StatusWarningAmber
-        lockedState?.reason == ExpirationReason.ACCOUNT_SUSPENDED -> StatusErrorRed
+        lockedState?.reason == ExpirationReason.ACCOUNT_SUSPENDED ||
+            lockedState?.reason == ExpirationReason.MEMBER_SUSPENDED ||
+            lockedState?.reason == ExpirationReason.PARENT_SUBSCRIPTION_ENDED -> StatusErrorRed
         else -> StatusErrorRed
     }
 
     val headline = when {
         errorState != null -> "تعذر التحقق من الترخيص"
+        lockedState?.reason == ExpirationReason.PARENT_SUBSCRIPTION_ENDED ->
+            "انتهى اشتراك صاحب الشبكة الرئيسية"
+        lockedState?.reason == ExpirationReason.MEMBER_SUSPENDED ->
+            "تم إيقاف صلاحيتك من صاحب الشبكة"
         lockedState?.reason == ExpirationReason.ACCOUNT_SUSPENDED -> "تم إيقاف الحساب مؤقتاً"
         lockedState?.reason == ExpirationReason.SUBSCRIPTION_ENDED -> "انتهت مدة اشتراكك"
         else -> "انتهت الفترة التجريبية (3 أيام)"
     }
 
+    val wsNameLabel = lockedState?.blockedWorkspaceName?.takeIf { it.isNotBlank() } ?: "الشبكة الرئيسية"
     val subtitle = when {
         errorState != null -> errorState.message
         isGuestMode ->
             "انتهت مهلة التجربة المجانية بدون حساب (3 أيام). بياناتك محفوظة بالكامل على جهازك؛ سجّل الدخول بحساب Google الآن لإرسال طلب التفعيل للمدير."
+        lockedState?.reason == ExpirationReason.PARENT_SUBSCRIPTION_ENDED ->
+            "انتهى الاشتراك الأساسي لمساحة العمل ($wsNameLabel). تواصل مع صاحب الشبكة لتجديد اشتراكه، وسيعمل حسابك وصندوقك تلقائياً فور التجديد."
+        lockedState?.reason == ExpirationReason.MEMBER_SUSPENDED ->
+            "تم تعليق صلاحية حسابك في مساحة العمل ($wsNameLabel) من قِبل مدير الشبكة. تواصل معه لإعادة تفعيل الصلاحية."
         lockedState?.reason == ExpirationReason.ACCOUNT_SUSPENDED ->
             "تم إيقاف صلاحية الاستخدام لهذا الحساب من قِبل الإدارة. يمكنك التواصل أو إرسال طلب إعادة تفعيل."
         lockedState?.reason == ExpirationReason.SUBSCRIPTION_ENDED ->
@@ -566,7 +617,7 @@ fun SubscriptionGateScreen(
                             }
                         }
                     }
-                } else if (errorState == null) {
+                } else if (errorState == null && !isWorkspaceLocked) {
                     ActivationPlanRequestFormCard(
                         selectedPlan = selectedPlan,
                         onSelectPlan = { selectedPlan = it },
@@ -595,6 +646,63 @@ fun SubscriptionGateScreen(
                             }
                         }
                     )
+                }
+
+                if (errorState == null && !isGuestMode && onRedeemInviteCode != null) {
+                    Card(
+                        modifier = Modifier.fillMaxWidth(),
+                        shape = RoundedCornerShape(16.dp),
+                        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+                        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant)
+                    ) {
+                        Column(
+                            modifier = Modifier.padding(14.dp),
+                            verticalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            Text(
+                                text = "هل لديك كود دعوة من صاحب شبكة مفعّلة؟",
+                                style = MaterialTheme.typography.titleSmall,
+                                fontWeight = FontWeight.Bold
+                            )
+                            OutlinedTextField(
+                                value = inviteCodeInput,
+                                onValueChange = { inviteCodeInput = it.uppercase(Locale.US).take(24) },
+                                label = { Text("كود الدعوة (مثال: NM-ABCD)") },
+                                singleLine = true,
+                                shape = RoundedCornerShape(10.dp),
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .testTag("gate_invite_code_input")
+                            )
+                            OutlinedButton(
+                                onClick = {
+                                    isRedeemingInvite = true
+                                    scope.launch {
+                                        val res = onRedeemInviteCode(inviteCodeInput.trim())
+                                        isRedeemingInvite = false
+                                        snackbarHostState.showSnackbar(
+                                            res.fold(
+                                                onSuccess = { wsName -> "تم الانضمام لمساحة العمل: $wsName" },
+                                                onFailure = { it.localizedMessage ?: "كود الدعوة غير صالح" }
+                                            )
+                                        )
+                                    }
+                                },
+                                enabled = !isRedeemingInvite && inviteCodeInput.isNotBlank(),
+                                shape = RoundedCornerShape(12.dp),
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .height(48.dp)
+                                    .testTag("gate_redeem_invite_btn")
+                            ) {
+                                if (isRedeemingInvite) {
+                                    CircularProgressIndicator(modifier = Modifier.size(18.dp), strokeWidth = 2.dp)
+                                } else {
+                                    Text("تفعيل عبر كود الدعوة", fontWeight = FontWeight.Bold)
+                                }
+                            }
+                        }
+                    }
                 }
 
                 Row(

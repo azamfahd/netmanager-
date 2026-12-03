@@ -35,6 +35,8 @@ import androidx.navigation.compose.NavHost
 import androidx.navigation.compose.composable
 import androidx.navigation.compose.rememberNavController
 import androidx.navigation.toRoute
+import com.example.data.cloud.WorkspacePermission
+import com.example.data.cloud.WorkspaceSessionScope
 import com.example.data.model.ConnectionState
 import com.example.data.model.NodeStatus
 import com.example.data.model.UpdateCheckState
@@ -53,9 +55,11 @@ import androidx.activity.result.contract.ActivityResultContracts
 
 enum class MainTab(val title: String, val icon: ImageVector) {
     DASHBOARD("الرئيسية", Icons.Default.Dashboard),
+    MY_CASHBOX("صندوقي", Icons.Default.AccountBalanceWallet),
     ACTIVE_USERS("المتصلين", Icons.Default.Group),
     CARDS("الكروت", Icons.Default.ConfirmationNumber),
     POS_AGENTS("الموزعون", Icons.Default.Store),
+    TEAM("الفريق", Icons.Default.ManageAccounts),
     PROFILES("الباقات", Icons.Default.Tune),
     NODES("الأبراج", Icons.Default.CellTower),
     TOOLS("الأدوات", Icons.Default.Build),
@@ -83,9 +87,12 @@ fun MainScreen(
     val showUpdateBanner by viewModel.showUpdateBanner.collectAsStateWithLifecycle()
     val cloudSyncState by viewModel.cloudSyncUiState.collectAsStateWithLifecycle()
     val licenseUiState by viewModel.licenseUiState.collectAsStateWithLifecycle()
+    val workspaceScope by viewModel.workspaceScope.collectAsStateWithLifecycle()
     val isOwnerAdmin by viewModel.isOwnerAdmin.collectAsStateWithLifecycle()
     val adminSubscriptions by viewModel.adminSubscriptions.collectAsStateWithLifecycle()
     val pendingAdminCount by viewModel.pendingAdminCount.collectAsStateWithLifecycle()
+    val pendingTasksCount by viewModel.pendingTasksCount.collectAsStateWithLifecycle()
+    val isProcessingQueue by viewModel.isProcessingQueue.collectAsStateWithLifecycle()
     
     var showBatchGeneratorDialog by remember { mutableStateOf(false) }
     var preselectedAgentIdForBatch by remember { mutableLongStateOf(0L) }
@@ -153,7 +160,14 @@ fun MainScreen(
                                 maxLines = 1
                             )
                             val bridgeOrigin = connectedState?.platformBridgeOrigin
-                            if (bridgeOrigin != null) {
+                            if (workspaceScope.isSubUser) {
+                                Text(
+                                    text = "${workspaceScope.roleTemplate.titleAr} • ${workspaceScope.workspaceName.ifBlank { routerIp }}",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = MaterialTheme.colorScheme.primary,
+                                    maxLines = 1
+                                )
+                            } else if (bridgeOrigin != null) {
                                 Text(
                                     text = "وسيط: ${bridgeOrigin.serverName}",
                                     style = MaterialTheme.typography.labelSmall,
@@ -192,6 +206,41 @@ fun MainScreen(
                                 fontSize = 11.sp,
                                 fontWeight = FontWeight.Bold
                             )
+                        }
+                    }
+
+                    if (pendingTasksCount > 0) {
+                        IconButton(
+                            onClick = { viewModel.processTaskQueueNow() },
+                            enabled = !isProcessingQueue,
+                            modifier = Modifier
+                                .minimumInteractiveComponentSize()
+                                .testTag("pending_sync_tasks_badge")
+                        ) {
+                            BadgedBox(
+                                badge = {
+                                    Badge(
+                                        containerColor = MaterialTheme.colorScheme.tertiary,
+                                        contentColor = MaterialTheme.colorScheme.onTertiary
+                                    ) {
+                                        Text("$pendingTasksCount", fontSize = 9.sp)
+                                    }
+                                }
+                            ) {
+                                if (isProcessingQueue) {
+                                    CircularProgressIndicator(
+                                        modifier = Modifier.size(18.dp),
+                                        strokeWidth = 2.dp,
+                                        color = MaterialTheme.colorScheme.tertiary
+                                    )
+                                } else {
+                                    Icon(
+                                        imageVector = Icons.Default.CloudUpload,
+                                        contentDescription = "مزامنة $pendingTasksCount عملية مؤجلة",
+                                        tint = MaterialTheme.colorScheme.tertiary
+                                    )
+                                }
+                            }
                         }
                     }
 
@@ -311,6 +360,7 @@ fun MainScreen(
                 composable<Screen.MainPager> {
                     MainPagerContent(
                         viewModel = viewModel,
+                        workspaceScope = workspaceScope,
                         activeUsersCount = activeUsers.size,
                         hasOfflineNodes = networkNodes.any { it.effectiveStatus == NodeStatus.OFFLINE },
                         onOpenBatchGenerator = { preselectedId ->
@@ -597,6 +647,7 @@ fun MainScreen(
 @Composable
 fun MainPagerContent(
     viewModel: MainViewModel,
+    workspaceScope: WorkspaceSessionScope,
     activeUsersCount: Int,
     hasOfflineNodes: Boolean,
     onOpenBatchGenerator: (Long) -> Unit,
@@ -607,19 +658,70 @@ fun MainPagerContent(
     onOpenAnalytics: (String, String) -> Unit,
     onSignOut: () -> Unit = {}
 ) {
-    val pagerState = rememberPagerState(initialPage = 0) { MainTab.entries.size }
+    val visibleTabs = remember(workspaceScope) {
+        if (!workspaceScope.isSubUser) {
+            listOf(
+                MainTab.DASHBOARD,
+                MainTab.ACTIVE_USERS,
+                MainTab.CARDS,
+                MainTab.POS_AGENTS,
+                MainTab.TEAM,
+                MainTab.PROFILES,
+                MainTab.NODES,
+                MainTab.TOOLS,
+                MainTab.FINANCE,
+                MainTab.LOGS
+            )
+        } else {
+            buildList {
+                if (workspaceScope.hasPermission(WorkspacePermission.VIEW_DASHBOARD)) add(MainTab.DASHBOARD)
+                add(MainTab.MY_CASHBOX)
+                if (workspaceScope.hasPermission(WorkspacePermission.VIEW_ACTIVE_USERS)) add(MainTab.ACTIVE_USERS)
+                if (workspaceScope.hasPermission(WorkspacePermission.VIEW_CARDS)) add(MainTab.CARDS)
+                if (workspaceScope.hasPermission(WorkspacePermission.MANAGE_POS)) add(MainTab.POS_AGENTS)
+                if (workspaceScope.hasPermission(WorkspacePermission.MANAGE_TEAM)) add(MainTab.TEAM)
+                if (workspaceScope.hasPermission(WorkspacePermission.MANAGE_PROFILES)) add(MainTab.PROFILES)
+                if (workspaceScope.hasPermission(WorkspacePermission.VIEW_NODES)) add(MainTab.NODES)
+                if (workspaceScope.hasPermission(WorkspacePermission.USE_TOOLS)) add(MainTab.TOOLS)
+                if (workspaceScope.hasPermission(WorkspacePermission.VIEW_FINANCE)) add(MainTab.FINANCE)
+                if (workspaceScope.hasPermission(WorkspacePermission.VIEW_DASHBOARD) ||
+                    workspaceScope.hasPermission(WorkspacePermission.USE_TOOLS)
+                ) {
+                    add(MainTab.LOGS)
+                }
+            }
+        }
+    }
+
+    val pagerState = rememberPagerState(initialPage = 0) { visibleTabs.size }
     val scope = rememberCoroutineScope()
     val tabScrollState = rememberScrollState()
     var showDashboardPrintDialog by remember { mutableStateOf(false) }
 
+    LaunchedEffect(visibleTabs.size) {
+        if (pagerState.currentPage >= visibleTabs.size && visibleTabs.isNotEmpty()) {
+            pagerState.scrollToPage(0)
+        }
+    }
+
+    fun navigateToTab(target: MainTab) {
+        val targetIndex = visibleTabs.indexOf(target)
+        if (targetIndex >= 0) {
+            scope.launch {
+                pagerState.animateScrollToPage(targetIndex)
+            }
+        }
+    }
+
     // Smoothly scroll the floating dock so that the selected tab is always in view and sync fresh data
-    LaunchedEffect(pagerState.currentPage) {
-        val totalTabs = MainTab.entries.size
+    LaunchedEffect(pagerState.currentPage, visibleTabs) {
+        val totalTabs = visibleTabs.size
         if (totalTabs > 1 && tabScrollState.maxValue > 0) {
-            val targetScroll = (tabScrollState.maxValue.toFloat() * (pagerState.currentPage.toFloat() / (totalTabs - 1).toFloat())).toInt()
+            val clampedPage = pagerState.currentPage.coerceIn(0, totalTabs - 1)
+            val targetScroll = (tabScrollState.maxValue.toFloat() * (clampedPage.toFloat() / (totalTabs - 1).toFloat())).toInt()
             tabScrollState.animateScrollTo(targetScroll)
         }
-        val currentTab = MainTab.entries[pagerState.currentPage]
+        val currentTab = visibleTabs.getOrNull(pagerState.currentPage)
         when (currentTab) {
             MainTab.NODES -> {
                 viewModel.refreshData(forceLiveRefresh = true)
@@ -632,7 +734,7 @@ fun MainPagerContent(
         }
     }
 
-    // BackHandler: if not on Dashboard (page 0), return to Dashboard smoothly
+    // BackHandler: if not on first tab (page 0), return smoothly
     BackHandler(enabled = pagerState.currentPage != 0) {
         scope.launch {
             pagerState.animateScrollToPage(0)
@@ -645,18 +747,22 @@ fun MainPagerContent(
             modifier = Modifier.fillMaxSize(),
             beyondViewportPageCount = 1
         ) { page ->
-            when (MainTab.entries[page]) {
+            when (visibleTabs.getOrNull(page) ?: MainTab.MY_CASHBOX) {
                 MainTab.DASHBOARD -> DashboardScreen(
                     viewModel = viewModel,
-                    onNavigateToActiveUsers = { scope.launch { pagerState.animateScrollToPage(MainTab.ACTIVE_USERS.ordinal) } },
-                    onNavigateToCards = { scope.launch { pagerState.animateScrollToPage(MainTab.CARDS.ordinal) } },
-                    onNavigateToProfiles = { scope.launch { pagerState.animateScrollToPage(MainTab.PROFILES.ordinal) } },
-                    onNavigateToNodes = { scope.launch { pagerState.animateScrollToPage(MainTab.NODES.ordinal) } },
+                    onNavigateToActiveUsers = { navigateToTab(MainTab.ACTIVE_USERS) },
+                    onNavigateToCards = { navigateToTab(MainTab.CARDS) },
+                    onNavigateToProfiles = { navigateToTab(MainTab.PROFILES) },
+                    onNavigateToNodes = { navigateToTab(MainTab.NODES) },
                     onOpenBatchGenerator = { onOpenBatchGenerator(0L) },
                     onOpenPrintScreen = {
                         showDashboardPrintDialog = true
                     },
-                    onNavigateToFinance = { scope.launch { pagerState.animateScrollToPage(MainTab.FINANCE.ordinal) } },
+                    onNavigateToFinance = { navigateToTab(MainTab.FINANCE) },
+                    modifier = Modifier.padding(bottom = 78.dp)
+                )
+                MainTab.MY_CASHBOX -> MemberCashboxScreen(
+                    viewModel = viewModel,
                     modifier = Modifier.padding(bottom = 78.dp)
                 )
                 MainTab.ACTIVE_USERS -> ActiveUsersScreen(
@@ -690,6 +796,10 @@ fun MainPagerContent(
                     },
                     modifier = Modifier.padding(bottom = 78.dp)
                 )
+                MainTab.TEAM -> TeamManagementScreen(
+                    viewModel = viewModel,
+                    modifier = Modifier.padding(bottom = 78.dp)
+                )
                 MainTab.PROFILES -> ProfilesScreen(
                     viewModel = viewModel,
                     modifier = Modifier.padding(bottom = 78.dp)
@@ -700,20 +810,22 @@ fun MainPagerContent(
                 )
                 MainTab.TOOLS -> NetworkToolsScreen(
                     viewModel = viewModel,
-                    onOpenSystemEventLog = { scope.launch { pagerState.animateScrollToPage(MainTab.LOGS.ordinal) } },
+                    onOpenSystemEventLog = { navigateToTab(MainTab.LOGS) },
                     onOpenAdminAudit = onOpenAdminAudit,
                     modifier = Modifier.padding(bottom = 78.dp)
                 )
                 MainTab.FINANCE -> FinanceAnalyticsScreen(
                     viewModel = viewModel,
-                    onNavigateToCards = { scope.launch { pagerState.animateScrollToPage(MainTab.CARDS.ordinal) } },
-                    onNavigateToPosAgents = { scope.launch { pagerState.animateScrollToPage(MainTab.POS_AGENTS.ordinal) } },
+                    onNavigateToCards = { navigateToTab(MainTab.CARDS) },
+                    onNavigateToPosAgents = { navigateToTab(MainTab.POS_AGENTS) },
                     onSignOut = onSignOut,
                     modifier = Modifier.padding(bottom = 78.dp)
                 )
                 MainTab.LOGS -> SystemEventLogScreen(
                     viewModel = viewModel,
-                    onBackClick = { scope.launch { pagerState.animateScrollToPage(0) } },
+                    onBackClick = {
+                        scope.launch { pagerState.animateScrollToPage(0) }
+                    },
                     modifier = Modifier.padding(bottom = 78.dp)
                 )
             }
@@ -721,6 +833,7 @@ fun MainPagerContent(
 
         // Floating Bottom Navigation Dock with Neon / Glowing Effect
         FloatingBottomNavigationDock(
+            visibleTabs = visibleTabs,
             pagerState = pagerState,
             tabScrollState = tabScrollState,
             activeUsersCount = activeUsersCount,
@@ -757,6 +870,7 @@ fun MainPagerContent(
 
 @Composable
 fun FloatingBottomNavigationDock(
+    visibleTabs: List<MainTab>,
     pagerState: PagerState,
     tabScrollState: androidx.compose.foundation.ScrollState,
     activeUsersCount: Int,
@@ -796,8 +910,8 @@ fun FloatingBottomNavigationDock(
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(6.dp)
         ) {
-            MainTab.entries.forEach { tab ->
-                val isSelected = pagerState.currentPage == tab.ordinal
+            visibleTabs.forEachIndexed { index, tab ->
+                val isSelected = pagerState.currentPage == index
 
                 val activeBackground = Brush.horizontalGradient(
                     listOf(
@@ -822,7 +936,7 @@ fun FloatingBottomNavigationDock(
                                 Modifier.background(Color.Transparent)
                             }
                         )
-                        .clickable { onTabSelected(tab.ordinal) }
+                        .clickable { onTabSelected(index) }
                         .padding(horizontal = 14.dp, vertical = 8.dp)
                         .testTag("floating_tab_${tab.name.lowercase()}"),
                     contentAlignment = Alignment.Center

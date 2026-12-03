@@ -17,9 +17,16 @@ service cloud.firestore {
       return isSignedIn() && request.auth.uid == userId;
     }
 
+    function hasVerifiedEmail() {
+      return isSignedIn() &&
+             request.auth.token.email != null &&
+             request.auth.token.email_verified == true;
+    }
+
     function isAdmin() {
       return isSignedIn() && (
              (request.auth.token.email != null &&
+              request.auth.token.email_verified == true &&
               request.auth.token.email == 'azamfahd25@gmail.com') ||
              request.auth.uid == 'ThZn6i0AOgeOhulCdFArlFiXhko2'
       );
@@ -53,6 +60,43 @@ service cloud.firestore {
              incoming().updatedAt <= request.time;
     }
 
+    function isParentSubscriptionActive(ownerUid) {
+      return exists(/databases/$(database)/documents/subscriptions/$(ownerUid)) &&
+             (
+               get(/databases/$(database)/documents/subscriptions/$(ownerUid)).data.licenseStatus == 'TRIAL' ||
+               (
+                 get(/databases/$(database)/documents/subscriptions/$(ownerUid)).data.licenseStatus == 'ACTIVE' &&
+                 (!('subscriptionExpiresAt' in get(/databases/$(database)/documents/subscriptions/$(ownerUid)).data) ||
+                  get(/databases/$(database)/documents/subscriptions/$(ownerUid)).data.subscriptionExpiresAt > request.time)
+               )
+             );
+    }
+
+    function isActiveWorkspaceMember(ownerUid) {
+      return isSignedIn() &&
+             exists(/databases/$(database)/documents/workspaces/$(ownerUid)/members/$(request.auth.uid)) &&
+             get(/databases/$(database)/documents/workspaces/$(ownerUid)/members/$(request.auth.uid)).data.status == 'ACTIVE' &&
+             isParentSubscriptionActive(ownerUid);
+    }
+
+    function hasValidPermissionList(arr) {
+      return arr is list &&
+             arr.size() <= 20 &&
+             (arr.size() == 0 || arr[0] is string);
+    }
+
+    function hasValidRouterKeyList(arr) {
+      return arr is list &&
+             arr.size() <= 50 &&
+             (arr.size() == 0 || arr[0] is string);
+    }
+
+    function hasValidAllowedUidList(arr) {
+      return arr is list &&
+             arr.size() <= 60 &&
+             (arr.size() == 0 || arr[0] is string);
+    }
+
     // Entity Validation Helpers
     function isValidUserProfile(data, userId) {
       return data.userId is string &&
@@ -84,7 +128,53 @@ service cloud.firestore {
              (!('password' in data) || (data.password is string && data.password.size() <= 200)) &&
              data.useHttps is bool &&
              data.lastConnectedTime is int &&
-             data.lastConnectedTime >= 0;
+             data.lastConnectedTime >= 0 &&
+             (!('connectionKind' in data) || (data.connectionKind is string && data.connectionKind in ['AUTO_MIKROTIK', 'API_VIA_PLATFORM', 'SESSION_EXTRACTED', 'WEB_PORTAL'])) &&
+             (!('platformBaseUrl' in data) || (data.platformBaseUrl is string && data.platformBaseUrl.size() <= 500)) &&
+             (!('platformEndpointsJson' in data) || (data.platformEndpointsJson is string && data.platformEndpointsJson.size() <= 50000)) &&
+             (!('platformMode' in data) || data.platformMode is bool) &&
+             (!('inventorySyncedAt' in data) || (data.inventorySyncedAt is int && data.inventorySyncedAt >= 0));
+    }
+
+    function isValidRouterInventory(data, userId) {
+      return data.userId is string &&
+             data.userId == userId &&
+             data.routerKey is string &&
+             data.routerKey.size() >= 1 &&
+             data.routerKey.size() <= 128 &&
+             data.routerIp is string &&
+             data.routerIp.size() >= 1 &&
+             data.routerIp.size() <= 200 &&
+             data.routerName is string &&
+             data.routerName.size() >= 1 &&
+             data.routerName.size() <= 120 &&
+             data.connectionKind is string &&
+             data.connectionKind in ['AUTO_MIKROTIK', 'API_VIA_PLATFORM', 'SESSION_EXTRACTED', 'WEB_PORTAL'] &&
+             data.platformBaseUrl is string &&
+             data.platformBaseUrl.size() <= 500 &&
+             data.platformEndpointsJson is string &&
+             data.platformEndpointsJson.size() <= 50000 &&
+             data.cardsCount is int &&
+             data.cardsCount >= 0 &&
+             data.cardsCount <= 100000 &&
+             data.profilesCount is int &&
+             data.profilesCount >= 0 &&
+             data.profilesCount <= 10000 &&
+             data.nodesCount is int &&
+             data.nodesCount >= 0 &&
+             data.nodesCount <= 10000 &&
+             data.cardsJson is string &&
+             data.cardsJson.size() <= 750000 &&
+             data.profilesJson is string &&
+             data.profilesJson.size() <= 120000 &&
+             data.nodesJson is string &&
+             data.nodesJson.size() <= 120000 &&
+             data.serversJson is string &&
+             data.serversJson.size() <= 60000 &&
+             data.resourceJson is string &&
+             data.resourceJson.size() <= 16000 &&
+             data.snapshotTimestamp is int &&
+             data.snapshotTimestamp >= 0;
     }
 
     function isValidPosAgent(data, userId) {
@@ -322,6 +412,256 @@ service cloud.firestore {
              data.approvedByEmail == '';
     }
 
+    function isValidWorkspaceInvite(data) {
+      return data.ownerUid is string &&
+             data.ownerUid.size() >= 1 &&
+             data.ownerUid.size() <= 128 &&
+             data.ownerEmail is string &&
+             data.ownerEmail.size() <= 200 &&
+             data.ownerDisplayName is string &&
+             data.ownerDisplayName.size() <= 120 &&
+             data.workspaceName is string &&
+             data.workspaceName.size() >= 1 &&
+             data.workspaceName.size() <= 120 &&
+             data.memberEmail is string &&
+             data.memberEmail.size() >= 3 &&
+             data.memberEmail.size() <= 200 &&
+             data.memberEmail == data.memberEmail.lower() &&
+             data.memberDisplayName is string &&
+             data.memberDisplayName.size() <= 120 &&
+             data.memberUid is string &&
+             data.memberUid.size() <= 128 &&
+             data.inviteCode is string &&
+             data.inviteCode.size() <= 32 &&
+             data.roleTemplate in ['DISTRIBUTOR', 'TECHNICIAN', 'ACCOUNTANT', 'SUPERVISOR', 'CUSTOM'] &&
+             hasValidPermissionList(data.permissions) &&
+             hasValidRouterKeyList(data.allowedRouterKeys) &&
+             data.creditLimit is number &&
+             data.creditLimit >= 0 &&
+             data.creditLimit <= 1000000000 &&
+             data.creditLimitEnforced is bool &&
+             data.discountPercent is number &&
+             data.discountPercent >= 0 &&
+             data.discountPercent <= 100 &&
+             data.status in ['INVITED', 'ACTIVE', 'SUSPENDED', 'REVOKED'] &&
+             data.parentLicenseStatus in ['TRIAL', 'ACTIVE', 'EXPIRED', 'SUSPENDED'] &&
+             data.parentExpiresAtMs is int &&
+             data.parentExpiresAtMs >= 0 &&
+             (!('claimedAt' in data) || (data.claimedAt is timestamp && data.claimedAt <= request.time));
+    }
+
+    function isValidMemberBinding(data, memberUid) {
+      return data.memberUid is string &&
+             data.memberUid == memberUid &&
+             data.ownerUid is string &&
+             isValidId(data.ownerUid) &&
+             data.inviteId is string &&
+             isValidId(data.inviteId) &&
+             data.workspaceName is string &&
+             data.workspaceName.size() >= 1 &&
+             data.workspaceName.size() <= 120 &&
+             data.roleTemplate in ['DISTRIBUTOR', 'TECHNICIAN', 'ACCOUNTANT', 'SUPERVISOR', 'CUSTOM'] &&
+             data.status in ['ACTIVE', 'SUSPENDED', 'REVOKED'];
+    }
+
+    function isValidWorkspaceMember(data, ownerUid, memberUid) {
+      return data.ownerUid is string &&
+             data.ownerUid == ownerUid &&
+             data.memberUid is string &&
+             data.memberUid == memberUid &&
+             data.inviteId is string &&
+             isValidId(data.inviteId) &&
+             data.memberEmail is string &&
+             data.memberEmail.size() >= 3 &&
+             data.memberEmail.size() <= 200 &&
+             data.memberDisplayName is string &&
+             data.memberDisplayName.size() <= 120 &&
+             data.workspaceName is string &&
+             data.workspaceName.size() >= 1 &&
+             data.workspaceName.size() <= 120 &&
+             data.roleTemplate in ['DISTRIBUTOR', 'TECHNICIAN', 'ACCOUNTANT', 'SUPERVISOR', 'CUSTOM'] &&
+             hasValidPermissionList(data.permissions) &&
+             hasValidRouterKeyList(data.allowedRouterKeys) &&
+             data.creditLimit is number &&
+             data.creditLimit >= 0 &&
+             data.creditLimit <= 1000000000 &&
+             data.creditLimitEnforced is bool &&
+             data.discountPercent is number &&
+             data.discountPercent >= 0 &&
+             data.discountPercent <= 100 &&
+             data.totalAssignedAmount is number &&
+             data.totalAssignedAmount >= 0 &&
+             data.totalAssignedAmount <= 1000000000 &&
+             data.totalSoldAmount is number &&
+             data.totalSoldAmount >= 0 &&
+             data.totalSoldAmount <= 1000000000 &&
+             data.totalSettledAmount is number &&
+             data.totalSettledAmount >= 0 &&
+             data.totalSettledAmount <= 1000000000 &&
+             data.assignedCardsCount is int &&
+             data.assignedCardsCount >= 0 &&
+             data.assignedCardsCount <= 1000000 &&
+             data.soldCardsCount is int &&
+             data.soldCardsCount >= 0 &&
+             data.soldCardsCount <= 1000000 &&
+             data.status in ['ACTIVE', 'SUSPENDED', 'REVOKED'] &&
+             data.parentLicenseStatus in ['TRIAL', 'ACTIVE', 'EXPIRED', 'SUSPENDED'] &&
+             data.parentExpiresAtMs is int &&
+             data.parentExpiresAtMs >= 0;
+    }
+
+    function isValidSettlementRequest(data, ownerUid) {
+      return data.ownerUid is string &&
+             data.ownerUid == ownerUid &&
+             data.memberUid is string &&
+             isValidId(data.memberUid) &&
+             data.memberEmail is string &&
+             data.memberEmail.size() <= 200 &&
+             data.memberName is string &&
+             data.memberName.size() >= 1 &&
+             data.memberName.size() <= 120 &&
+             data.amount is number &&
+             data.amount > 0 &&
+             data.amount <= 1000000000 &&
+             data.note is string &&
+             data.note.size() <= 300 &&
+             data.status in ['PENDING', 'APPROVED', 'REJECTED'] &&
+             data.ownerNote is string &&
+             data.ownerNote.size() <= 300 &&
+             (!('processedAt' in data) || (data.processedAt is timestamp && data.processedAt <= request.time));
+    }
+
+    function isValidAssignedQuota(data, ownerUid) {
+      return data.ownerUid is string &&
+             data.ownerUid == ownerUid &&
+             data.memberUid is string &&
+             isValidId(data.memberUid) &&
+             data.memberEmail is string &&
+             data.memberEmail.size() <= 200 &&
+             data.memberName is string &&
+             data.memberName.size() <= 120 &&
+             data.routerKey is string &&
+             data.routerKey.size() <= 128 &&
+             data.routerIp is string &&
+             data.routerIp.size() >= 1 &&
+             data.routerIp.size() <= 200 &&
+             data.cardName is string &&
+             data.cardName.size() >= 1 &&
+             data.cardName.size() <= 120 &&
+             data.cardPassword is string &&
+             data.cardPassword.size() <= 120 &&
+             data.profileName is string &&
+             data.profileName.size() <= 120 &&
+             data.batchId is string &&
+             data.batchId.size() <= 120 &&
+             data.priceAmount is number &&
+             data.priceAmount >= 0 &&
+             data.priceAmount <= 1000000000 &&
+             data.discountPercent is number &&
+             data.discountPercent >= 0 &&
+             data.discountPercent <= 100 &&
+             data.sold is bool &&
+             data.soldAt is int &&
+             data.soldAt >= 0 &&
+             data.assignedAt is int &&
+             data.assignedAt >= 0;
+    }
+
+    function isValidSharedRouter(data, ownerUid) {
+      return data.ownerUid is string &&
+             data.ownerUid == ownerUid &&
+             data.routerKey is string &&
+             data.routerKey.size() >= 1 &&
+             data.routerKey.size() <= 128 &&
+             data.name is string &&
+             data.name.size() >= 1 &&
+             data.name.size() <= 120 &&
+             data.ipAddress is string &&
+             data.ipAddress.size() >= 1 &&
+             data.ipAddress.size() <= 200 &&
+             data.port is int &&
+             data.port >= 1 &&
+             data.port <= 65535 &&
+             data.username is string &&
+             data.username.size() <= 100 &&
+             data.password is string &&
+             data.password.size() <= 200 &&
+             data.useHttps is bool &&
+             data.connectionKind in ['AUTO_MIKROTIK', 'API_VIA_PLATFORM', 'SESSION_EXTRACTED', 'WEB_PORTAL'] &&
+             data.platformBaseUrl is string &&
+             data.platformBaseUrl.size() <= 500 &&
+             data.platformEndpointsJson is string &&
+             data.platformEndpointsJson.size() <= 50000 &&
+             data.platformMode is bool &&
+             hasValidAllowedUidList(data.allowedMemberUids) &&
+             data.lastSyncedAt is int &&
+             data.lastSyncedAt >= 0;
+    }
+
+    function isValidSharedInventory(data, ownerUid) {
+      return data.ownerUid is string &&
+             data.ownerUid == ownerUid &&
+             data.routerKey is string &&
+             data.routerKey.size() >= 1 &&
+             data.routerKey.size() <= 128 &&
+             data.routerIp is string &&
+             data.routerIp.size() >= 1 &&
+             data.routerIp.size() <= 200 &&
+             data.routerName is string &&
+             data.routerName.size() >= 1 &&
+             data.routerName.size() <= 120 &&
+             data.connectionKind in ['AUTO_MIKROTIK', 'API_VIA_PLATFORM', 'SESSION_EXTRACTED', 'WEB_PORTAL'] &&
+             data.platformBaseUrl is string &&
+             data.platformBaseUrl.size() <= 500 &&
+             data.platformEndpointsJson is string &&
+             data.platformEndpointsJson.size() <= 50000 &&
+             data.cardsCount is int &&
+             data.cardsCount >= 0 &&
+             data.cardsCount <= 100000 &&
+             data.profilesCount is int &&
+             data.profilesCount >= 0 &&
+             data.profilesCount <= 10000 &&
+             data.nodesCount is int &&
+             data.nodesCount >= 0 &&
+             data.nodesCount <= 10000 &&
+             data.cardsJson is string &&
+             data.cardsJson.size() <= 750000 &&
+             data.profilesJson is string &&
+             data.profilesJson.size() <= 120000 &&
+             data.nodesJson is string &&
+             data.nodesJson.size() <= 120000 &&
+             data.serversJson is string &&
+             data.serversJson.size() <= 60000 &&
+             data.resourceJson is string &&
+             data.resourceJson.size() <= 16000 &&
+             hasValidAllowedUidList(data.allowedMemberUids) &&
+             data.snapshotTimestamp is int &&
+             data.snapshotTimestamp >= 0;
+    }
+
+    function isValidWorkspaceActivity(data, ownerUid) {
+      return data.ownerUid is string &&
+             data.ownerUid == ownerUid &&
+             data.actorUid is string &&
+             isValidId(data.actorUid) &&
+             data.actorEmail is string &&
+             data.actorEmail.size() <= 200 &&
+             data.actorName is string &&
+             data.actorName.size() <= 120 &&
+             data.actorRole is string &&
+             data.actorRole.size() <= 40 &&
+             data.actionType is string &&
+             data.actionType.size() >= 1 &&
+             data.actionType.size() <= 80 &&
+             data.targetName is string &&
+             data.targetName.size() <= 120 &&
+             data.description is string &&
+             data.description.size() <= 400 &&
+             data.amount is number &&
+             data.amount >= 0 &&
+             data.amount <= 1000000000;
+    }
+
     // Subscriptions & Activation Requests (Top-level for Owner Console + Firebase Console)
     match /subscriptions/{userId} {
       allow get: if isValidId(userId) && (isOwner(userId) || isAdmin());
@@ -378,6 +718,363 @@ service cloud.firestore {
       allow delete: if isValidId(userId) && isAdmin();
     }
 
+    // Workspace Invites (Email + optional Invite Code)
+    match /workspace_invites/{inviteId} {
+      allow get: if isValidId(inviteId) && isSignedIn() && (
+        isOwner(existing().ownerUid) ||
+        isOwner(existing().memberUid) ||
+        (hasVerifiedEmail() && existing().memberEmail == request.auth.token.email.lower()) ||
+        isAdmin()
+      );
+      allow list: if isSignedIn() && (
+        resource.data.ownerUid == request.auth.uid ||
+        resource.data.memberUid == request.auth.uid ||
+        (hasVerifiedEmail() && resource.data.memberEmail == request.auth.token.email.lower())
+      );
+      allow create: if isValidId(inviteId) &&
+                       isSignedIn() &&
+                       isOwner(incoming().ownerUid) &&
+                       (isParentSubscriptionActive(incoming().ownerUid) || isAdmin()) &&
+                       incoming().memberUid == '' &&
+                       incoming().status == 'INVITED' &&
+                       incoming().keys().hasAll([
+                         'ownerUid', 'ownerEmail', 'ownerDisplayName', 'workspaceName', 'memberEmail',
+                         'memberDisplayName', 'memberUid', 'inviteCode', 'roleTemplate', 'permissions',
+                         'allowedRouterKeys', 'creditLimit', 'creditLimitEnforced', 'discountPercent',
+                         'status', 'parentLicenseStatus', 'parentExpiresAtMs', 'createdAt', 'updatedAt'
+                       ]) &&
+                       incoming().keys().hasOnly([
+                         'ownerUid', 'ownerEmail', 'ownerDisplayName', 'workspaceName', 'memberEmail',
+                         'memberDisplayName', 'memberUid', 'inviteCode', 'roleTemplate', 'permissions',
+                         'allowedRouterKeys', 'creditLimit', 'creditLimitEnforced', 'discountPercent',
+                         'status', 'parentLicenseStatus', 'parentExpiresAtMs', 'claimedAt', 'createdAt', 'updatedAt'
+                       ]) &&
+                       hasValidServerTimestampsOnCreate() &&
+                       isValidWorkspaceInvite(incoming());
+      allow update: if isValidId(inviteId) &&
+                       isSignedIn() &&
+                       isValidWorkspaceInvite(incoming()) &&
+                       incoming().ownerUid == existing().ownerUid &&
+                       incoming().memberEmail == existing().memberEmail &&
+                       hasValidServerTimestampsOnUpdate() && (
+                         (isOwner(existing().ownerUid) &&
+                          incoming().diff(existing()).affectedKeys().hasOnly([
+                            'ownerEmail', 'ownerDisplayName', 'workspaceName', 'memberDisplayName',
+                            'inviteCode', 'roleTemplate', 'permissions', 'allowedRouterKeys',
+                            'creditLimit', 'creditLimitEnforced', 'discountPercent',
+                            'status', 'parentLicenseStatus', 'parentExpiresAtMs', 'updatedAt'
+                          ])) ||
+                         (hasVerifiedEmail() &&
+                          existing().memberEmail == request.auth.token.email.lower() &&
+                          existing().status in ['INVITED', 'ACTIVE'] &&
+                          (existing().memberUid == '' || existing().memberUid == request.auth.uid) &&
+                          incoming().memberUid == request.auth.uid &&
+                          incoming().status == 'ACTIVE' &&
+                          isParentSubscriptionActive(existing().ownerUid) &&
+                          incoming().claimedAt is timestamp &&
+                          incoming().claimedAt <= request.time &&
+                          incoming().diff(existing()).affectedKeys().hasOnly([
+                            'memberUid', 'memberDisplayName', 'status', 'claimedAt', 'updatedAt'
+                          ]))
+                       );
+      allow delete: if isValidId(inviteId) && isSignedIn() && isOwner(existing().ownerUid);
+    }
+
+    // Fast Member Binding Pointer
+    match /member_bindings/{memberUid} {
+      allow get: if isValidId(memberUid) && isOwner(memberUid);
+      allow list: if isSignedIn() && resource.data.memberUid == request.auth.uid;
+      allow create: if isValidId(memberUid) &&
+                       isOwner(memberUid) &&
+                       incoming().keys().hasAll(['memberUid', 'ownerUid', 'inviteId', 'workspaceName', 'roleTemplate', 'status', 'createdAt', 'updatedAt']) &&
+                       incoming().keys().hasOnly(['memberUid', 'ownerUid', 'inviteId', 'workspaceName', 'roleTemplate', 'status', 'createdAt', 'updatedAt']) &&
+                       hasValidServerTimestampsOnCreate() &&
+                       isValidMemberBinding(incoming(), memberUid) &&
+                       exists(/databases/$(database)/documents/workspace_invites/$(incoming().inviteId)) &&
+                       get(/databases/$(database)/documents/workspace_invites/$(incoming().inviteId)).data.ownerUid == incoming().ownerUid &&
+                       hasVerifiedEmail() &&
+                       get(/databases/$(database)/documents/workspace_invites/$(incoming().inviteId)).data.memberEmail == request.auth.token.email.lower();
+      allow update: if isValidId(memberUid) &&
+                       isOwner(memberUid) &&
+                       isValidMemberBinding(incoming(), memberUid) &&
+                       incoming().memberUid == existing().memberUid &&
+                       hasValidServerTimestampsOnUpdate() &&
+                       exists(/databases/$(database)/documents/workspace_invites/$(incoming().inviteId)) &&
+                       get(/databases/$(database)/documents/workspace_invites/$(incoming().inviteId)).data.ownerUid == incoming().ownerUid &&
+                       hasVerifiedEmail() &&
+                       get(/databases/$(database)/documents/workspace_invites/$(incoming().inviteId)).data.memberEmail == request.auth.token.email.lower() &&
+                       incoming().diff(existing()).affectedKeys().hasOnly(['ownerUid', 'inviteId', 'workspaceName', 'roleTemplate', 'status', 'updatedAt']);
+      allow delete: if isValidId(memberUid) && isOwner(memberUid);
+    }
+
+    // Multi-Tenant Workspace Scoped Collections
+    match /workspaces/{ownerUid} {
+
+      match /members/{memberUid} {
+        allow get: if isValidId(ownerUid) && isValidId(memberUid) && (isOwner(ownerUid) || isOwner(memberUid));
+        allow list: if isValidId(ownerUid) && isOwner(ownerUid);
+        allow create: if isValidId(ownerUid) &&
+                         isValidId(memberUid) &&
+                         incoming().keys().hasAll([
+                           'ownerUid', 'memberUid', 'inviteId', 'memberEmail', 'memberDisplayName',
+                           'workspaceName', 'roleTemplate', 'permissions', 'allowedRouterKeys',
+                           'creditLimit', 'creditLimitEnforced', 'discountPercent',
+                           'totalAssignedAmount', 'totalSoldAmount', 'totalSettledAmount',
+                           'assignedCardsCount', 'soldCardsCount', 'status',
+                           'parentLicenseStatus', 'parentExpiresAtMs', 'createdAt', 'updatedAt'
+                         ]) &&
+                         incoming().keys().hasOnly([
+                           'ownerUid', 'memberUid', 'inviteId', 'memberEmail', 'memberDisplayName',
+                           'workspaceName', 'roleTemplate', 'permissions', 'allowedRouterKeys',
+                           'creditLimit', 'creditLimitEnforced', 'discountPercent',
+                           'totalAssignedAmount', 'totalSoldAmount', 'totalSettledAmount',
+                           'assignedCardsCount', 'soldCardsCount', 'status',
+                           'parentLicenseStatus', 'parentExpiresAtMs', 'createdAt', 'updatedAt'
+                         ]) &&
+                         hasValidServerTimestampsOnCreate() &&
+                         isValidWorkspaceMember(incoming(), ownerUid, memberUid) && (
+                           isOwner(ownerUid) || (
+                             isOwner(memberUid) &&
+                             hasVerifiedEmail() &&
+                             exists(/databases/$(database)/documents/workspace_invites/$(incoming().inviteId)) &&
+                             get(/databases/$(database)/documents/workspace_invites/$(incoming().inviteId)).data.ownerUid == ownerUid &&
+                             get(/databases/$(database)/documents/workspace_invites/$(incoming().inviteId)).data.memberEmail == request.auth.token.email.lower() &&
+                             get(/databases/$(database)/documents/workspace_invites/$(incoming().inviteId)).data.status in ['INVITED', 'ACTIVE'] &&
+                             isParentSubscriptionActive(ownerUid) &&
+                             incoming().roleTemplate == get(/databases/$(database)/documents/workspace_invites/$(incoming().inviteId)).data.roleTemplate &&
+                             incoming().permissions == get(/databases/$(database)/documents/workspace_invites/$(incoming().inviteId)).data.permissions &&
+                             incoming().allowedRouterKeys == get(/databases/$(database)/documents/workspace_invites/$(incoming().inviteId)).data.allowedRouterKeys &&
+                             incoming().creditLimit == get(/databases/$(database)/documents/workspace_invites/$(incoming().inviteId)).data.creditLimit &&
+                             incoming().creditLimitEnforced == get(/databases/$(database)/documents/workspace_invites/$(incoming().inviteId)).data.creditLimitEnforced &&
+                             incoming().discountPercent == get(/databases/$(database)/documents/workspace_invites/$(incoming().inviteId)).data.discountPercent &&
+                             incoming().parentLicenseStatus == get(/databases/$(database)/documents/workspace_invites/$(incoming().inviteId)).data.parentLicenseStatus &&
+                             incoming().parentExpiresAtMs == get(/databases/$(database)/documents/workspace_invites/$(incoming().inviteId)).data.parentExpiresAtMs &&
+                             incoming().status == 'ACTIVE' &&
+                             incoming().totalAssignedAmount == 0 &&
+                             incoming().totalSoldAmount == 0 &&
+                             incoming().totalSettledAmount == 0 &&
+                             incoming().assignedCardsCount == 0 &&
+                             incoming().soldCardsCount == 0
+                           )
+                         );
+        allow update: if isValidId(ownerUid) &&
+                         isValidId(memberUid) &&
+                         isSignedIn() &&
+                         isValidWorkspaceMember(incoming(), ownerUid, memberUid) &&
+                         incoming().ownerUid == existing().ownerUid &&
+                         incoming().memberUid == existing().memberUid &&
+                         incoming().inviteId == existing().inviteId &&
+                         incoming().memberEmail == existing().memberEmail &&
+                         hasValidServerTimestampsOnUpdate() && (
+                           (isOwner(ownerUid) &&
+                            incoming().diff(existing()).affectedKeys().hasOnly([
+                              'memberDisplayName', 'workspaceName', 'roleTemplate', 'permissions',
+                              'allowedRouterKeys', 'creditLimit', 'creditLimitEnforced', 'discountPercent',
+                              'totalAssignedAmount', 'totalSoldAmount', 'totalSettledAmount',
+                              'assignedCardsCount', 'soldCardsCount', 'status',
+                              'parentLicenseStatus', 'parentExpiresAtMs', 'updatedAt'
+                            ])) ||
+                           (isOwner(memberUid) &&
+                            isActiveWorkspaceMember(ownerUid) &&
+                            existing().status == 'ACTIVE' &&
+                            incoming().totalSoldAmount >= existing().totalSoldAmount &&
+                            incoming().soldCardsCount >= existing().soldCardsCount &&
+                            incoming().diff(existing()).affectedKeys().hasOnly([
+                              'memberDisplayName', 'totalSoldAmount', 'soldCardsCount', 'updatedAt'
+                            ]))
+                         );
+        allow delete: if isValidId(ownerUid) && isValidId(memberUid) && isOwner(ownerUid);
+      }
+
+      match /settlement_requests/{requestId} {
+        allow get: if isValidId(ownerUid) && isValidId(requestId) && (
+          isOwner(ownerUid) ||
+          (isActiveWorkspaceMember(ownerUid) && existing().memberUid == request.auth.uid)
+        );
+        allow list: if isValidId(ownerUid) && (
+          isOwner(ownerUid) ||
+          (isActiveWorkspaceMember(ownerUid) && resource.data.memberUid == request.auth.uid)
+        );
+        allow create: if isValidId(ownerUid) &&
+                         isValidId(requestId) &&
+                         isActiveWorkspaceMember(ownerUid) &&
+                         incoming().memberUid == request.auth.uid &&
+                         incoming().status == 'PENDING' &&
+                         incoming().ownerNote == '' &&
+                         !('processedAt' in incoming()) &&
+                         incoming().keys().hasAll([
+                           'ownerUid', 'memberUid', 'memberEmail', 'memberName',
+                           'amount', 'note', 'status', 'ownerNote', 'createdAt', 'updatedAt'
+                         ]) &&
+                         incoming().keys().hasOnly([
+                           'ownerUid', 'memberUid', 'memberEmail', 'memberName',
+                           'amount', 'note', 'status', 'ownerNote', 'createdAt', 'updatedAt'
+                         ]) &&
+                         hasValidServerTimestampsOnCreate() &&
+                         isValidSettlementRequest(incoming(), ownerUid);
+        allow update: if isValidId(ownerUid) &&
+                         isValidId(requestId) &&
+                         isOwner(ownerUid) &&
+                         isValidSettlementRequest(incoming(), ownerUid) &&
+                         incoming().ownerUid == existing().ownerUid &&
+                         incoming().memberUid == existing().memberUid &&
+                         existing().status == 'PENDING' &&
+                         incoming().status in ['APPROVED', 'REJECTED'] &&
+                         (!('processedAt' in incoming()) || (incoming().processedAt is timestamp && incoming().processedAt <= request.time)) &&
+                         hasValidServerTimestampsOnUpdate() &&
+                         incoming().diff(existing()).affectedKeys().hasOnly(['status', 'ownerNote', 'processedAt', 'updatedAt']);
+        allow delete: if isValidId(ownerUid) && isValidId(requestId) && isOwner(ownerUid);
+      }
+
+      match /assigned_quotas/{quotaDocId} {
+        allow get: if isValidId(ownerUid) && isValidId(quotaDocId) && (
+          isOwner(ownerUid) ||
+          (isActiveWorkspaceMember(ownerUid) && existing().memberUid == request.auth.uid)
+        );
+        allow list: if isValidId(ownerUid) && (
+          isOwner(ownerUid) ||
+          (isActiveWorkspaceMember(ownerUid) && resource.data.memberUid == request.auth.uid)
+        );
+        allow create: if isValidId(ownerUid) &&
+                         isValidId(quotaDocId) &&
+                         isOwner(ownerUid) &&
+                         incoming().keys().hasAll([
+                           'ownerUid', 'memberUid', 'memberEmail', 'memberName', 'routerKey', 'routerIp',
+                           'cardName', 'cardPassword', 'profileName', 'batchId', 'priceAmount',
+                           'discountPercent', 'sold', 'soldAt', 'assignedAt', 'createdAt', 'updatedAt'
+                         ]) &&
+                         incoming().keys().hasOnly([
+                           'ownerUid', 'memberUid', 'memberEmail', 'memberName', 'routerKey', 'routerIp',
+                           'cardName', 'cardPassword', 'profileName', 'batchId', 'priceAmount',
+                           'discountPercent', 'sold', 'soldAt', 'assignedAt', 'createdAt', 'updatedAt'
+                         ]) &&
+                         hasValidServerTimestampsOnCreate() &&
+                         isValidAssignedQuota(incoming(), ownerUid);
+        allow update: if isValidId(ownerUid) &&
+                         isValidId(quotaDocId) &&
+                         isSignedIn() &&
+                         isValidAssignedQuota(incoming(), ownerUid) &&
+                         incoming().ownerUid == existing().ownerUid &&
+                         incoming().memberUid == existing().memberUid &&
+                         hasValidServerTimestampsOnUpdate() && (
+                           (isOwner(ownerUid) &&
+                            incoming().diff(existing()).affectedKeys().hasOnly(['sold', 'soldAt', 'priceAmount', 'discountPercent', 'updatedAt'])) ||
+                           (isActiveWorkspaceMember(ownerUid) &&
+                            existing().memberUid == request.auth.uid &&
+                            existing().sold == false &&
+                            incoming().sold == true &&
+                            incoming().soldAt > 0 &&
+                            incoming().diff(existing()).affectedKeys().hasOnly(['sold', 'soldAt', 'updatedAt']))
+                         );
+        allow delete: if isValidId(ownerUid) && isValidId(quotaDocId) && isOwner(ownerUid);
+      }
+
+      match /shared_routers/{routerId} {
+        allow get: if isValidId(ownerUid) && isValidId(routerId) && (
+          isOwner(ownerUid) ||
+          (isActiveWorkspaceMember(ownerUid) && request.auth.uid in existing().allowedMemberUids)
+        );
+        allow list: if isValidId(ownerUid) && (
+          isOwner(ownerUid) ||
+          (isActiveWorkspaceMember(ownerUid) && request.auth.uid in resource.data.allowedMemberUids)
+        );
+        allow create: if isValidId(ownerUid) &&
+                         isValidId(routerId) &&
+                         isOwner(ownerUid) &&
+                         incoming().keys().hasAll([
+                           'ownerUid', 'routerKey', 'name', 'ipAddress', 'port', 'username', 'password',
+                           'useHttps', 'connectionKind', 'platformBaseUrl', 'platformEndpointsJson',
+                           'platformMode', 'allowedMemberUids', 'lastSyncedAt', 'createdAt', 'updatedAt'
+                         ]) &&
+                         incoming().keys().hasOnly([
+                           'ownerUid', 'routerKey', 'name', 'ipAddress', 'port', 'username', 'password',
+                           'useHttps', 'connectionKind', 'platformBaseUrl', 'platformEndpointsJson',
+                           'platformMode', 'allowedMemberUids', 'lastSyncedAt', 'createdAt', 'updatedAt'
+                         ]) &&
+                         hasValidServerTimestampsOnCreate() &&
+                         isValidSharedRouter(incoming(), ownerUid);
+        allow update: if isValidId(ownerUid) &&
+                         isValidId(routerId) &&
+                         isOwner(ownerUid) &&
+                         isValidSharedRouter(incoming(), ownerUid) &&
+                         incoming().ownerUid == existing().ownerUid &&
+                         hasValidServerTimestampsOnUpdate() &&
+                         incoming().diff(existing()).affectedKeys().hasOnly([
+                           'routerKey', 'name', 'ipAddress', 'port', 'username', 'password',
+                           'useHttps', 'connectionKind', 'platformBaseUrl', 'platformEndpointsJson',
+                           'platformMode', 'allowedMemberUids', 'lastSyncedAt', 'updatedAt'
+                         ]);
+        allow delete: if isValidId(ownerUid) && isValidId(routerId) && isOwner(ownerUid);
+      }
+
+      match /shared_inventories/{routerId} {
+        allow get: if isValidId(ownerUid) && isValidId(routerId) && (
+          isOwner(ownerUid) ||
+          (isActiveWorkspaceMember(ownerUid) && request.auth.uid in existing().allowedMemberUids)
+        );
+        allow list: if isValidId(ownerUid) && (
+          isOwner(ownerUid) ||
+          (isActiveWorkspaceMember(ownerUid) && request.auth.uid in resource.data.allowedMemberUids)
+        );
+        allow create: if isValidId(ownerUid) &&
+                         isValidId(routerId) &&
+                         isOwner(ownerUid) &&
+                         incoming().keys().hasAll([
+                           'ownerUid', 'routerKey', 'routerIp', 'routerName', 'connectionKind',
+                           'platformBaseUrl', 'platformEndpointsJson', 'cardsCount', 'profilesCount',
+                           'nodesCount', 'cardsJson', 'profilesJson', 'nodesJson', 'serversJson',
+                           'resourceJson', 'allowedMemberUids', 'snapshotTimestamp', 'createdAt', 'updatedAt'
+                         ]) &&
+                         incoming().keys().hasOnly([
+                           'ownerUid', 'routerKey', 'routerIp', 'routerName', 'connectionKind',
+                           'platformBaseUrl', 'platformEndpointsJson', 'cardsCount', 'profilesCount',
+                           'nodesCount', 'cardsJson', 'profilesJson', 'nodesJson', 'serversJson',
+                           'resourceJson', 'allowedMemberUids', 'snapshotTimestamp', 'createdAt', 'updatedAt'
+                         ]) &&
+                         hasValidServerTimestampsOnCreate() &&
+                         isValidSharedInventory(incoming(), ownerUid);
+        allow update: if isValidId(ownerUid) &&
+                         isValidId(routerId) &&
+                         isOwner(ownerUid) &&
+                         isValidSharedInventory(incoming(), ownerUid) &&
+                         incoming().ownerUid == existing().ownerUid &&
+                         hasValidServerTimestampsOnUpdate() &&
+                         incoming().diff(existing()).affectedKeys().hasOnly([
+                           'routerKey', 'routerIp', 'routerName', 'connectionKind',
+                           'platformBaseUrl', 'platformEndpointsJson', 'cardsCount', 'profilesCount',
+                           'nodesCount', 'cardsJson', 'profilesJson', 'nodesJson', 'serversJson',
+                           'resourceJson', 'allowedMemberUids', 'snapshotTimestamp', 'updatedAt'
+                         ]);
+        allow delete: if isValidId(ownerUid) && isValidId(routerId) && isOwner(ownerUid);
+      }
+
+      match /member_activity/{activityId} {
+        allow get: if isValidId(ownerUid) && isValidId(activityId) && (
+          isOwner(ownerUid) ||
+          (isActiveWorkspaceMember(ownerUid) && existing().actorUid == request.auth.uid)
+        );
+        allow list: if isValidId(ownerUid) && (
+          isOwner(ownerUid) ||
+          (isActiveWorkspaceMember(ownerUid) && resource.data.actorUid == request.auth.uid)
+        );
+        allow create: if isValidId(ownerUid) &&
+                         isValidId(activityId) &&
+                         (isOwner(ownerUid) || isActiveWorkspaceMember(ownerUid)) &&
+                         incoming().actorUid == request.auth.uid &&
+                         incoming().keys().hasAll([
+                           'ownerUid', 'actorUid', 'actorEmail', 'actorName', 'actorRole',
+                           'actionType', 'targetName', 'description', 'amount', 'createdAt', 'updatedAt'
+                         ]) &&
+                         incoming().keys().hasOnly([
+                           'ownerUid', 'actorUid', 'actorEmail', 'actorName', 'actorRole',
+                           'actionType', 'targetName', 'description', 'amount', 'createdAt', 'updatedAt'
+                         ]) &&
+                         hasValidServerTimestampsOnCreate() &&
+                         isValidWorkspaceActivity(incoming(), ownerUid);
+        allow delete: if isValidId(ownerUid) && isValidId(activityId) && isOwner(ownerUid);
+      }
+    }
+
     // User-Scoped Subcollections
     match /users/{userId} {
 
@@ -405,7 +1102,7 @@ service cloud.firestore {
         allow create: if isOwner(userId) &&
                          isValidId(routerId) &&
                          incoming().keys().hasAll(['userId', 'localId', 'name', 'ipAddress', 'port', 'username', 'useHttps', 'lastConnectedTime', 'createdAt', 'updatedAt']) &&
-                         incoming().keys().hasOnly(['userId', 'localId', 'name', 'ipAddress', 'port', 'username', 'password', 'useHttps', 'lastConnectedTime', 'createdAt', 'updatedAt']) &&
+                         incoming().keys().hasOnly(['userId', 'localId', 'name', 'ipAddress', 'port', 'username', 'password', 'useHttps', 'lastConnectedTime', 'connectionKind', 'platformBaseUrl', 'platformEndpointsJson', 'platformMode', 'inventorySyncedAt', 'createdAt', 'updatedAt']) &&
                          hasValidServerTimestampsOnCreate() &&
                          isValidSavedRouter(incoming(), userId);
         allow update: if isOwner(userId) &&
@@ -413,7 +1110,43 @@ service cloud.firestore {
                          isValidSavedRouter(incoming(), userId) &&
                          incoming().userId == existing().userId &&
                          hasValidServerTimestampsOnUpdate() &&
-                         incoming().diff(existing()).affectedKeys().hasOnly(['localId', 'name', 'ipAddress', 'port', 'username', 'password', 'useHttps', 'lastConnectedTime', 'updatedAt']);
+                         incoming().diff(existing()).affectedKeys().hasOnly(['localId', 'name', 'ipAddress', 'port', 'username', 'password', 'useHttps', 'lastConnectedTime', 'connectionKind', 'platformBaseUrl', 'platformEndpointsJson', 'platformMode', 'inventorySyncedAt', 'updatedAt']);
+        allow delete: if isOwner(userId) && isValidId(routerId);
+      }
+
+      match /router_inventories/{routerId} {
+        allow get: if isOwner(userId) && isValidId(routerId);
+        allow list: if isOwner(userId);
+        allow create: if isOwner(userId) &&
+                         isValidId(routerId) &&
+                         incoming().keys().hasAll([
+                           'userId', 'routerKey', 'routerIp', 'routerName', 'connectionKind',
+                           'platformBaseUrl', 'platformEndpointsJson',
+                           'cardsCount', 'profilesCount', 'nodesCount',
+                           'cardsJson', 'profilesJson', 'nodesJson', 'serversJson', 'resourceJson',
+                           'snapshotTimestamp', 'createdAt', 'updatedAt'
+                         ]) &&
+                         incoming().keys().hasOnly([
+                           'userId', 'routerKey', 'routerIp', 'routerName', 'connectionKind',
+                           'platformBaseUrl', 'platformEndpointsJson',
+                           'cardsCount', 'profilesCount', 'nodesCount',
+                           'cardsJson', 'profilesJson', 'nodesJson', 'serversJson', 'resourceJson',
+                           'snapshotTimestamp', 'createdAt', 'updatedAt'
+                         ]) &&
+                         hasValidServerTimestampsOnCreate() &&
+                         isValidRouterInventory(incoming(), userId);
+        allow update: if isOwner(userId) &&
+                         isValidId(routerId) &&
+                         isValidRouterInventory(incoming(), userId) &&
+                         incoming().userId == existing().userId &&
+                         hasValidServerTimestampsOnUpdate() &&
+                         incoming().diff(existing()).affectedKeys().hasOnly([
+                           'routerKey', 'routerIp', 'routerName', 'connectionKind',
+                           'platformBaseUrl', 'platformEndpointsJson',
+                           'cardsCount', 'profilesCount', 'nodesCount',
+                           'cardsJson', 'profilesJson', 'nodesJson', 'serversJson', 'resourceJson',
+                           'snapshotTimestamp', 'updatedAt'
+                         ]);
         allow delete: if isOwner(userId) && isValidId(routerId);
       }
 

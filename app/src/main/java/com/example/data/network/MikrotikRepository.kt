@@ -619,6 +619,48 @@ class MikrotikRepository(
         _profiles.value = _profiles.value.filter { it.id != profile.id && !it.name.equals(profile.name, ignoreCase = true) }
     }
 
+    fun removeLocalActiveUser(userId: String, username: String = "") {
+        _activeUsers.value = _activeUsers.value.filter {
+            it.id != userId && (username.isBlank() || !it.user.equals(username, ignoreCase = true))
+        }
+    }
+
+    fun mergePlatformDelta(
+        cards: List<HotspotCard>,
+        profiles: List<HotspotProfile>,
+        activeUsers: List<HotspotActiveUser>,
+        nodes: List<com.example.data.model.NetworkNode>
+    ) {
+        if (cards.isNotEmpty()) {
+            val byName = _cards.value.associateBy { it.name }.toMutableMap()
+            cards.forEach { incoming ->
+                if (incoming.name.isNotBlank()) {
+                    byName[incoming.name] = incoming
+                }
+            }
+            _cards.value = sortCardsByNewestFirst(byName.values.toList())
+        }
+        if (profiles.isNotEmpty()) {
+            val byName = _profiles.value.associateBy { it.name.lowercase() }.toMutableMap()
+            profiles.forEach { incoming ->
+                if (incoming.name.isNotBlank()) {
+                    byName[incoming.name.lowercase()] = incoming
+                }
+            }
+            _profiles.value = byName.values.toList()
+        }
+        if (activeUsers.isNotEmpty()) {
+            _activeUsers.value = activeUsers
+        }
+        if (nodes.isNotEmpty()) {
+            val byId = _networkNodes.value.associateBy { it.id }.toMutableMap()
+            nodes.forEach { incoming ->
+                byId[incoming.id] = incoming
+            }
+            _networkNodes.value = byId.values.toList()
+        }
+    }
+
     private val _ipBindings = MutableStateFlow<List<IpBinding>>(emptyList())
     val ipBindings: StateFlow<List<IpBinding>> = _ipBindings.asStateFlow()
 

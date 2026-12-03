@@ -23,9 +23,12 @@ import androidx.sqlite.db.SupportSQLiteDatabase
         LocalCardEntity::class,
         MonthlyProfitRecordEntity::class,
         RouterTaskEntity::class,
-        MaterializedSummaryEntity::class
+        MaterializedSummaryEntity::class,
+        WorkspaceMemberCacheEntity::class,
+        WorkspaceQuotaCardEntity::class,
+        WorkspaceSettlementCacheEntity::class
     ],
-    version = 20,
+    version = 22,
     exportSchema = false
 )
 abstract class AppDatabase : RoomDatabase() {
@@ -146,6 +149,101 @@ abstract class AppDatabase : RoomDatabase() {
             }
         }
 
+        val MIGRATION_20_21 = object : Migration(20, 21) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL("ALTER TABLE saved_routers ADD COLUMN connectionKind TEXT NOT NULL DEFAULT 'AUTO_MIKROTIK'")
+                db.execSQL("ALTER TABLE saved_routers ADD COLUMN platformBaseUrl TEXT NOT NULL DEFAULT ''")
+                db.execSQL("ALTER TABLE saved_routers ADD COLUMN platformEndpointsJson TEXT NOT NULL DEFAULT ''")
+                db.execSQL("ALTER TABLE saved_routers ADD COLUMN isPlatformMode INTEGER NOT NULL DEFAULT 0")
+                db.execSQL("ALTER TABLE saved_routers ADD COLUMN inventorySyncedAt INTEGER NOT NULL DEFAULT 0")
+                db.execSQL("ALTER TABLE router_task_queue ADD COLUMN routerIp TEXT NOT NULL DEFAULT ''")
+                db.execSQL("ALTER TABLE router_task_queue ADD COLUMN targetMode TEXT NOT NULL DEFAULT 'API'")
+            }
+        }
+
+        val MIGRATION_21_22 = object : Migration(21, 22) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL(
+                    """
+                    CREATE TABLE IF NOT EXISTS workspace_member_cache (
+                        memberUid TEXT NOT NULL,
+                        ownerUid TEXT NOT NULL,
+                        ownerEmail TEXT NOT NULL,
+                        workspaceName TEXT NOT NULL,
+                        memberEmail TEXT NOT NULL,
+                        memberDisplayName TEXT NOT NULL,
+                        inviteId TEXT NOT NULL,
+                        roleTemplate TEXT NOT NULL,
+                        permissionsCsv TEXT NOT NULL,
+                        allowedRouterKeysCsv TEXT NOT NULL,
+                        creditLimit REAL NOT NULL,
+                        creditLimitEnforced INTEGER NOT NULL,
+                        discountPercent REAL NOT NULL,
+                        totalAssignedAmount REAL NOT NULL,
+                        totalSoldAmount REAL NOT NULL,
+                        totalSettledAmount REAL NOT NULL,
+                        assignedCardsCount INTEGER NOT NULL,
+                        soldCardsCount INTEGER NOT NULL,
+                        memberStatus TEXT NOT NULL,
+                        parentLicenseStatus TEXT NOT NULL,
+                        parentExpiresAtMs INTEGER NOT NULL,
+                        lastVerifiedServerMs INTEGER NOT NULL,
+                        updatedAtMs INTEGER NOT NULL,
+                        PRIMARY KEY(memberUid)
+                    )
+                    """.trimIndent()
+                )
+                db.execSQL(
+                    """
+                    CREATE TABLE IF NOT EXISTS workspace_quota_cards (
+                        quotaId TEXT NOT NULL,
+                        ownerUid TEXT NOT NULL,
+                        memberUid TEXT NOT NULL,
+                        routerKey TEXT NOT NULL,
+                        routerIp TEXT NOT NULL,
+                        cardName TEXT NOT NULL,
+                        cardPassword TEXT NOT NULL,
+                        profileName TEXT NOT NULL,
+                        batchId TEXT NOT NULL,
+                        priceAmount REAL NOT NULL,
+                        discountPercent REAL NOT NULL,
+                        sold INTEGER NOT NULL,
+                        soldAt INTEGER NOT NULL,
+                        assignedAt INTEGER NOT NULL,
+                        pendingCloudSync INTEGER NOT NULL,
+                        PRIMARY KEY(quotaId)
+                    )
+                    """.trimIndent()
+                )
+                db.execSQL("CREATE INDEX IF NOT EXISTS index_workspace_quota_cards_memberUid ON workspace_quota_cards(memberUid)")
+                db.execSQL("CREATE INDEX IF NOT EXISTS index_workspace_quota_cards_routerIp ON workspace_quota_cards(routerIp)")
+                db.execSQL("CREATE INDEX IF NOT EXISTS index_workspace_quota_cards_sold ON workspace_quota_cards(sold)")
+                db.execSQL(
+                    """
+                    CREATE TABLE IF NOT EXISTS workspace_settlements_cache (
+                        requestId TEXT NOT NULL,
+                        ownerUid TEXT NOT NULL,
+                        memberUid TEXT NOT NULL,
+                        memberEmail TEXT NOT NULL,
+                        memberName TEXT NOT NULL,
+                        amount REAL NOT NULL,
+                        note TEXT NOT NULL,
+                        status TEXT NOT NULL,
+                        ownerNote TEXT NOT NULL,
+                        createdAtMs INTEGER NOT NULL,
+                        processedAtMs INTEGER NOT NULL,
+                        PRIMARY KEY(requestId)
+                    )
+                    """.trimIndent()
+                )
+                db.execSQL("CREATE INDEX IF NOT EXISTS index_workspace_settlements_cache_ownerUid ON workspace_settlements_cache(ownerUid)")
+                db.execSQL("CREATE INDEX IF NOT EXISTS index_workspace_settlements_cache_memberUid ON workspace_settlements_cache(memberUid)")
+                db.execSQL("CREATE INDEX IF NOT EXISTS index_workspace_settlements_cache_status ON workspace_settlements_cache(status)")
+                db.execSQL("ALTER TABLE router_task_queue ADD COLUMN actorUid TEXT NOT NULL DEFAULT ''")
+                db.execSQL("ALTER TABLE router_task_queue ADD COLUMN actorName TEXT NOT NULL DEFAULT ''")
+            }
+        }
+
         @Volatile
         private var INSTANCE: AppDatabase? = null
 
@@ -156,7 +254,7 @@ abstract class AppDatabase : RoomDatabase() {
                     AppDatabase::class.java,
                     "netmanager_database"
                 )
-                    .addMigrations(MIGRATION_18_19, MIGRATION_19_20)
+                    .addMigrations(MIGRATION_18_19, MIGRATION_19_20, MIGRATION_20_21, MIGRATION_21_22)
                     .build()
                 INSTANCE = instance
                 instance
