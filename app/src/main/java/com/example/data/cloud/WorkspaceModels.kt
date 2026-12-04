@@ -322,6 +322,7 @@ data class CloudSharedInventory(
     val cardsCount: Long = 0L,
     val profilesCount: Long = 0L,
     val nodesCount: Long = 0L,
+    val chunkCount: Long = 1L,
     val cardsJson: String = "[]",
     val profilesJson: String = "[]",
     val nodesJson: String = "[]",

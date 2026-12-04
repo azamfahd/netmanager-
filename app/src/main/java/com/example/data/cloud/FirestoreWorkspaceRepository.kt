@@ -1,8 +1,10 @@
 package com.example.data.cloud
 
 import android.content.Context
+import android.util.Log
 import com.example.R
 import com.example.data.local.AppDao
+import com.example.data.local.LocalSecretCipher
 import com.example.data.local.RouterCacheManager
 import com.example.data.local.RouterSnapshot
 import com.example.data.local.SavedRouterEntity
@@ -70,8 +72,10 @@ class FirestoreWorkspaceRepository(
         return "q_${sha256Short("${memberUid}_${routerIpOrKey.trim().lowercase(Locale.US)}_${cardName.trim()}")}"
     }
 
-    fun sharedRouterDocId(routerIpOrKey: String): String =
-        safeDocId("r_${routerIpOrKey.trim()}")
+    fun sharedRouterDocId(routerIpOrKey: String, isPlatformMode: Boolean = false): String {
+        val prefix = if (isPlatformMode) "p_" else "r_"
+        return safeDocId("$prefix${routerIpOrKey.trim()}")
+    }
 
     fun generateInviteCode(): String {
         val digits = (1000..9999).random()
@@ -272,6 +276,28 @@ class FirestoreWorkspaceRepository(
                     unwrapAndLog(error, OperationType.LIST, path, memberUid)
                 }
         )
+    }
+
+    suspend fun fetchSharedInventoryChunks(ownerUid: String, routerDocId: String): List<CloudInventoryChunk> {
+        if (ownerUid.isBlank() || routerDocId.isBlank()) return emptyList()
+        val path = "workspaces/$ownerUid/shared_inventories/$routerDocId/chunks"
+        return try {
+            requireUid()
+            val snap = workspaceDoc(ownerUid)
+                .collection("shared_inventories")
+                .document(routerDocId)
+                .collection("chunks")
+                .get()
+                .awaitFirestore()
+            snap.documents.mapNotNull {
+                it.toObject(CloudInventoryChunk::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
+            }.sortedBy { it.chunkIndex }
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            Log.w("FirestoreWorkspaceRepo", "fetchSharedInventoryChunks failed at $path: ${e.message}")
+            emptyList()
+        }
     }
 
     // -------------------------------------------------------------------------
@@ -539,8 +565,8 @@ class FirestoreWorkspaceRepository(
             }
         } catch (e: CancellationException) {
             throw e
-        } catch (_: Exception) {
-            // Best effort mirror; server rules also enforce /subscriptions/{ownerUid} directly
+        } catch (e: Exception) {
+            Log.w("FirestoreWorkspaceRepo", "syncOwnerLicenseToTeam mirror skipped: ${e.message}")
         }
     }
 
@@ -698,7 +724,10 @@ class FirestoreWorkspaceRepository(
                 .distinct()
                 .take(60)
 
-            val docId = sharedRouterDocId(routerKey)
+            val plainPass = LocalSecretCipher.decryptLocal(router.password)
+            val cloudPass = LocalSecretCipher.encryptForCloud(plainPass, ownerUid).take(380)
+            val isPlatform = router.isPlatformMode || router.connectionKind == "WEB_PORTAL" || router.connectionKind == "SESSION_EXTRACTED"
+            val docId = sharedRouterDocId(routerKey, isPlatform)
             val routerRef = workspaceDoc(ownerUid).collection("shared_routers").document(docId)
             val existingRouter = routerRef.get().awaitFirestore()
             val routerPayload = mutableMapOf<String, Any>(
@@ -708,7 +737,7 @@ class FirestoreWorkspaceRepository(
                 "ipAddress" to router.ipAddress.take(200),
                 "port" to router.port.toLong().coerceIn(1L, 65535L),
                 "username" to router.username.take(100),
-                "password" to router.password.take(200),
+                "password" to cloudPass,
                 "useHttps" to router.useHttps,
                 "connectionKind" to router.connectionKind.ifBlank { "AUTO_MIKROTIK" },
                 "platformBaseUrl" to router.platformBaseUrl.take(500),
@@ -729,7 +758,10 @@ class FirestoreWorkspaceRepository(
             if (snapshot != null && !snapshot.isDemo) {
                 val invRef = workspaceDoc(ownerUid).collection("shared_inventories").document(docId)
                 val existingInv = invRef.get().awaitFirestore()
-                val cardsJson = RouterCacheManager.serializeCardsJson(snapshot.cards, maxBytes = 750_000)
+                val chunks = RouterCacheManager.serializeCardsChunks(snapshot.cards, maxChunkBytes = 620_000)
+                    .take(50)
+                val primaryCardsJson = chunks.firstOrNull() ?: "[]"
+                val chunkCount = chunks.size.coerceAtLeast(1).toLong()
                 val profilesJson = RouterCacheManager.serializeProfilesJson(snapshot.profiles, maxBytes = 120_000)
                 val nodesJson = RouterCacheManager.serializeNodesJson(snapshot.nodes, maxBytes = 120_000)
                 val serversJson = RouterCacheManager.serializeServersJson(snapshot.servers, maxBytes = 60_000)
@@ -746,7 +778,8 @@ class FirestoreWorkspaceRepository(
                     "cardsCount" to snapshot.cards.size.toLong(),
                     "profilesCount" to snapshot.profiles.size.toLong(),
                     "nodesCount" to snapshot.nodes.size.toLong(),
-                    "cardsJson" to cardsJson,
+                    "chunkCount" to chunkCount,
+                    "cardsJson" to primaryCardsJson,
                     "profilesJson" to profilesJson,
                     "nodesJson" to nodesJson,
                     "serversJson" to serversJson,
@@ -762,11 +795,60 @@ class FirestoreWorkspaceRepository(
                     invPayload.remove("ownerUid")
                     invRef.update(invPayload).awaitFirestore()
                 }
+
+                // Write or clean overflow chunks in subcollection
+                val chunksCol = invRef.collection("chunks")
+                val existingChunkDocs = runCatching { chunksCol.get().awaitFirestore().documents }.getOrDefault(emptyList())
+                val existingChunkIds = existingChunkDocs.map { it.id }.toSet()
+                val neededOverflowIndices = (1 until chunks.size)
+                val writeBatch = db.batch()
+                var batchOps = 0
+                for (idx in neededOverflowIndices) {
+                    val cDocId = "chunk_$idx"
+                    val cRef = chunksCol.document(cDocId)
+                    if (existingChunkIds.contains(cDocId)) {
+                        writeBatch.update(
+                            cRef,
+                            mapOf(
+                                "routerKey" to routerKey.take(128),
+                                "chunkIndex" to idx.toLong(),
+                                "chunkCount" to chunkCount,
+                                "cardsJson" to chunks[idx],
+                                "updatedAt" to FieldValue.serverTimestamp()
+                            )
+                        )
+                    } else {
+                        writeBatch.set(
+                            cRef,
+                            mapOf(
+                                "userId" to ownerUid,
+                                "routerKey" to routerKey.take(128),
+                                "chunkIndex" to idx.toLong(),
+                                "chunkCount" to chunkCount,
+                                "cardsJson" to chunks[idx],
+                                "createdAt" to FieldValue.serverTimestamp(),
+                                "updatedAt" to FieldValue.serverTimestamp()
+                            )
+                        )
+                    }
+                    batchOps++
+                }
+                val staleIds = existingChunkIds.filter { cid ->
+                    val idx = cid.removePrefix("chunk_").toIntOrNull()
+                    idx == null || idx !in neededOverflowIndices
+                }
+                staleIds.forEach { staleId ->
+                    writeBatch.delete(chunksCol.document(staleId))
+                    batchOps++
+                }
+                if (batchOps > 0) {
+                    writeBatch.commit().awaitFirestore()
+                }
             }
         } catch (e: CancellationException) {
             throw e
-        } catch (_: Exception) {
-            // Best-effort workspace mirroring
+        } catch (e: Exception) {
+            Log.w("FirestoreWorkspaceRepo", "publishSharedRouterAndInventory failed for ${router.ipAddress}: ${e.message}")
         }
     }
 

@@ -125,7 +125,7 @@ service cloud.firestore {
              data.port <= 65535 &&
              data.username is string &&
              data.username.size() <= 100 &&
-             (!('password' in data) || (data.password is string && data.password.size() <= 200)) &&
+             (!('password' in data) || (data.password is string && data.password.size() <= 400)) &&
              data.useHttps is bool &&
              data.lastConnectedTime is int &&
              data.lastConnectedTime >= 0 &&
@@ -163,6 +163,7 @@ service cloud.firestore {
              data.nodesCount is int &&
              data.nodesCount >= 0 &&
              data.nodesCount <= 10000 &&
+             (!('chunkCount' in data) || (data.chunkCount is int && data.chunkCount >= 1 && data.chunkCount <= 50)) &&
              data.cardsJson is string &&
              data.cardsJson.size() <= 750000 &&
              data.profilesJson is string &&
@@ -175,6 +176,22 @@ service cloud.firestore {
              data.resourceJson.size() <= 16000 &&
              data.snapshotTimestamp is int &&
              data.snapshotTimestamp >= 0;
+    }
+
+    function isValidInventoryChunk(data, ownerId) {
+      return data.userId is string &&
+             data.userId == ownerId &&
+             data.routerKey is string &&
+             data.routerKey.size() >= 1 &&
+             data.routerKey.size() <= 128 &&
+             data.chunkIndex is int &&
+             data.chunkIndex >= 0 &&
+             data.chunkIndex <= 50 &&
+             data.chunkCount is int &&
+             data.chunkCount >= 1 &&
+             data.chunkCount <= 50 &&
+             data.cardsJson is string &&
+             data.cardsJson.size() <= 700000;
     }
 
     function isValidPosAgent(data, userId) {
@@ -279,8 +296,185 @@ service cloud.firestore {
              data.cardCount <= 100000 &&
              data.price is string &&
              data.price.size() <= 60 &&
+             (!('cardsJson' in data) || (data.cardsJson is string && data.cardsJson.size() <= 280000)) &&
+             (!('routerIp' in data) || (data.routerIp is string && data.routerIp.size() <= 200)) &&
              data.localCreatedAt is int &&
              data.localCreatedAt >= 0;
+    }
+
+    function isValidSessionArchive(data, userId) {
+      return data.userId is string &&
+             data.userId == userId &&
+             data.sessionId is string &&
+             data.sessionId.size() >= 1 &&
+             data.sessionId.size() <= 120 &&
+             data.username is string &&
+             data.username.size() <= 120 &&
+             data.ipAddress is string &&
+             data.ipAddress.size() <= 100 &&
+             data.macAddress is string &&
+             data.macAddress.size() <= 64 &&
+             data.online is bool &&
+             data.loginTime is string &&
+             data.loginTime.size() <= 80 &&
+             data.logoutTime is string &&
+             data.logoutTime.size() <= 80 &&
+             data.duration is string &&
+             data.duration.size() <= 60 &&
+             data.bytesIn is int &&
+             data.bytesIn >= 0 &&
+             data.bytesOut is int &&
+             data.bytesOut >= 0 &&
+             data.totalBytes is int &&
+             data.totalBytes >= 0 &&
+             data.terminateReason is string &&
+             data.terminateReason.size() <= 200 &&
+             data.profile is string &&
+             data.profile.size() <= 120 &&
+             data.price is string &&
+             data.price.size() <= 60 &&
+             data.nodeName is string &&
+             data.nodeName.size() <= 120 &&
+             data.deviceModel is string &&
+             data.deviceModel.size() <= 120 &&
+             data.deviceBrand is string &&
+             data.deviceBrand.size() <= 80 &&
+             data.deviceCategory is string &&
+             data.deviceCategory.size() <= 60 &&
+             data.packageLimitBytes is int &&
+             data.packageLimitBytes >= 0 &&
+             data.quotaExhausted is bool &&
+             data.localTimestamp is int &&
+             data.localTimestamp >= 0;
+    }
+
+    function isValidUserLoginHistory(data, userId) {
+      return data.userId is string &&
+             data.userId == userId &&
+             data.historyKey is string &&
+             data.historyKey.size() >= 1 &&
+             data.historyKey.size() <= 128 &&
+             data.username is string &&
+             data.username.size() >= 1 &&
+             data.username.size() <= 120 &&
+             data.loginTime is string &&
+             data.loginTime.size() <= 80 &&
+             data.logoutTime is string &&
+             data.logoutTime.size() <= 80 &&
+             data.duration is string &&
+             data.duration.size() <= 60 &&
+             data.bytesIn is int &&
+             data.bytesIn >= 0 &&
+             data.bytesOut is int &&
+             data.bytesOut >= 0 &&
+             data.totalBytes is int &&
+             data.totalBytes >= 0 &&
+             data.ipAddress is string &&
+             data.ipAddress.size() <= 100 &&
+             data.macAddress is string &&
+             data.macAddress.size() <= 64 &&
+             data.deviceModel is string &&
+             data.deviceModel.size() <= 120 &&
+             data.deviceBrand is string &&
+             data.deviceBrand.size() <= 80 &&
+             data.deviceCategory is string &&
+             data.deviceCategory.size() <= 60 &&
+             data.nodeName is string &&
+             data.nodeName.size() <= 120 &&
+             data.profile is string &&
+             data.profile.size() <= 120 &&
+             data.price is string &&
+             data.price.size() <= 60 &&
+             data.terminateReason is string &&
+             data.terminateReason.size() <= 200 &&
+             data.packageLimitBytes is int &&
+             data.packageLimitBytes >= 0 &&
+             data.localTimestamp is int &&
+             data.localTimestamp >= 0;
+    }
+
+    function isValidRouterErrorLog(data, userId) {
+      return data.userId is string &&
+             data.userId == userId &&
+             data.errorKey is string &&
+             data.errorKey.size() >= 1 &&
+             data.errorKey.size() <= 128 &&
+             data.localTimestamp is int &&
+             data.localTimestamp >= 0 &&
+             data.operation is string &&
+             data.operation.size() >= 1 &&
+             data.operation.size() <= 80 &&
+             data.errorMessage is string &&
+             data.errorMessage.size() <= 500 &&
+             data.details is string &&
+             data.details.size() <= 500;
+    }
+
+    function isValidSystemEventLog(data, userId) {
+      return data.userId is string &&
+             data.userId == userId &&
+             data.eventKey is string &&
+             data.eventKey.size() >= 1 &&
+             data.eventKey.size() <= 128 &&
+             data.localTimestamp is int &&
+             data.localTimestamp >= 0 &&
+             data.actionType is string &&
+             data.actionType.size() >= 1 &&
+             data.actionType.size() <= 80 &&
+             data.targetType is string &&
+             data.targetType.size() <= 80 &&
+             data.targetName is string &&
+             data.targetName.size() <= 150 &&
+             data.description is string &&
+             data.description.size() <= 600 &&
+             data.operatorUsername is string &&
+             data.operatorUsername.size() <= 100 &&
+             data.routerIp is string &&
+             data.routerIp.size() <= 200 &&
+             data.status is string &&
+             data.status.size() >= 1 &&
+             data.status.size() <= 40 &&
+             data.details is string &&
+             data.details.size() <= 600;
+    }
+
+    function isValidRouterTask(data, userId) {
+      return data.userId is string &&
+             data.userId == userId &&
+             data.taskKey is string &&
+             data.taskKey.size() >= 1 &&
+             data.taskKey.size() <= 128 &&
+             data.taskType is string &&
+             data.taskType.size() >= 1 &&
+             data.taskType.size() <= 60 &&
+             data.cardId is string &&
+             data.cardId.size() <= 120 &&
+             data.cardName is string &&
+             data.cardName.size() <= 120 &&
+             data.payloadJson is string &&
+             data.payloadJson.size() <= 10000 &&
+             data.localCreatedAt is int &&
+             data.localCreatedAt >= 0 &&
+             data.retryCount is int &&
+             data.retryCount >= 0 &&
+             data.retryCount <= 100 &&
+             data.maxRetries is int &&
+             data.maxRetries >= 1 &&
+             data.maxRetries <= 100 &&
+             data.nextAttemptTimestamp is int &&
+             data.nextAttemptTimestamp >= 0 &&
+             data.status is string &&
+             data.status in ['PENDING', 'PROCESSING', 'FAILED', 'COMPLETED'] &&
+             data.lastError is string &&
+             data.lastError.size() <= 500 &&
+             data.routerIp is string &&
+             data.routerIp.size() <= 200 &&
+             data.targetMode is string &&
+             data.targetMode in ['API', 'PLATFORM'] &&
+             data.actorUid is string &&
+             data.actorUid.size() <= 128 &&
+             data.actorName is string &&
+             data.actorName.size() <= 120;
     }
 
     function isValidMonthKeyFormat(key) {
@@ -585,7 +779,7 @@ service cloud.firestore {
              data.username is string &&
              data.username.size() <= 100 &&
              data.password is string &&
-             data.password.size() <= 200 &&
+             data.password.size() <= 400 &&
              data.useHttps is bool &&
              data.connectionKind in ['AUTO_MIKROTIK', 'API_VIA_PLATFORM', 'SESSION_EXTRACTED', 'WEB_PORTAL'] &&
              data.platformBaseUrl is string &&
@@ -624,6 +818,7 @@ service cloud.firestore {
              data.nodesCount is int &&
              data.nodesCount >= 0 &&
              data.nodesCount <= 10000 &&
+             (!('chunkCount' in data) || (data.chunkCount is int && data.chunkCount >= 1 && data.chunkCount <= 50)) &&
              data.cardsJson is string &&
              data.cardsJson.size() <= 750000 &&
              data.profilesJson is string &&
@@ -1028,7 +1223,7 @@ service cloud.firestore {
                          incoming().keys().hasOnly([
                            'ownerUid', 'routerKey', 'routerIp', 'routerName', 'connectionKind',
                            'platformBaseUrl', 'platformEndpointsJson', 'cardsCount', 'profilesCount',
-                           'nodesCount', 'cardsJson', 'profilesJson', 'nodesJson', 'serversJson',
+                           'nodesCount', 'chunkCount', 'cardsJson', 'profilesJson', 'nodesJson', 'serversJson',
                            'resourceJson', 'allowedMemberUids', 'snapshotTimestamp', 'createdAt', 'updatedAt'
                          ]) &&
                          hasValidServerTimestampsOnCreate() &&
@@ -1042,10 +1237,48 @@ service cloud.firestore {
                          incoming().diff(existing()).affectedKeys().hasOnly([
                            'routerKey', 'routerIp', 'routerName', 'connectionKind',
                            'platformBaseUrl', 'platformEndpointsJson', 'cardsCount', 'profilesCount',
-                           'nodesCount', 'cardsJson', 'profilesJson', 'nodesJson', 'serversJson',
+                           'nodesCount', 'chunkCount', 'cardsJson', 'profilesJson', 'nodesJson', 'serversJson',
                            'resourceJson', 'allowedMemberUids', 'snapshotTimestamp', 'updatedAt'
                          ]);
         allow delete: if isValidId(ownerUid) && isValidId(routerId) && isOwner(ownerUid);
+
+        match /chunks/{chunkId} {
+          allow get: if isValidId(ownerUid) && isValidId(routerId) && isValidId(chunkId) && (
+            isOwner(ownerUid) ||
+            (isActiveWorkspaceMember(ownerUid) &&
+             exists(/databases/$(database)/documents/workspaces/$(ownerUid)/shared_inventories/$(routerId)) &&
+             request.auth.uid in get(/databases/$(database)/documents/workspaces/$(ownerUid)/shared_inventories/$(routerId)).data.allowedMemberUids)
+          );
+          allow list: if isValidId(ownerUid) && isValidId(routerId) && (
+            isOwner(ownerUid) ||
+            (isActiveWorkspaceMember(ownerUid) &&
+             exists(/databases/$(database)/documents/workspaces/$(ownerUid)/shared_inventories/$(routerId)) &&
+             request.auth.uid in get(/databases/$(database)/documents/workspaces/$(ownerUid)/shared_inventories/$(routerId)).data.allowedMemberUids)
+          );
+          allow create: if isValidId(ownerUid) &&
+                           isValidId(routerId) &&
+                           isValidId(chunkId) &&
+                           isOwner(ownerUid) &&
+                           incoming().keys().hasAll([
+                             'userId', 'routerKey', 'chunkIndex', 'chunkCount', 'cardsJson', 'createdAt', 'updatedAt'
+                           ]) &&
+                           incoming().keys().hasOnly([
+                             'userId', 'routerKey', 'chunkIndex', 'chunkCount', 'cardsJson', 'createdAt', 'updatedAt'
+                           ]) &&
+                           hasValidServerTimestampsOnCreate() &&
+                           isValidInventoryChunk(incoming(), ownerUid);
+          allow update: if isValidId(ownerUid) &&
+                           isValidId(routerId) &&
+                           isValidId(chunkId) &&
+                           isOwner(ownerUid) &&
+                           isValidInventoryChunk(incoming(), ownerUid) &&
+                           incoming().userId == existing().userId &&
+                           hasValidServerTimestampsOnUpdate() &&
+                           incoming().diff(existing()).affectedKeys().hasOnly([
+                             'routerKey', 'chunkIndex', 'chunkCount', 'cardsJson', 'updatedAt'
+                           ]);
+          allow delete: if isValidId(ownerUid) && isValidId(routerId) && isValidId(chunkId) && isOwner(ownerUid);
+        }
       }
 
       match /member_activity/{activityId} {
@@ -1129,7 +1362,7 @@ service cloud.firestore {
                          incoming().keys().hasOnly([
                            'userId', 'routerKey', 'routerIp', 'routerName', 'connectionKind',
                            'platformBaseUrl', 'platformEndpointsJson',
-                           'cardsCount', 'profilesCount', 'nodesCount',
+                           'cardsCount', 'profilesCount', 'nodesCount', 'chunkCount',
                            'cardsJson', 'profilesJson', 'nodesJson', 'serversJson', 'resourceJson',
                            'snapshotTimestamp', 'createdAt', 'updatedAt'
                          ]) &&
@@ -1143,11 +1376,37 @@ service cloud.firestore {
                          incoming().diff(existing()).affectedKeys().hasOnly([
                            'routerKey', 'routerIp', 'routerName', 'connectionKind',
                            'platformBaseUrl', 'platformEndpointsJson',
-                           'cardsCount', 'profilesCount', 'nodesCount',
+                           'cardsCount', 'profilesCount', 'nodesCount', 'chunkCount',
                            'cardsJson', 'profilesJson', 'nodesJson', 'serversJson', 'resourceJson',
                            'snapshotTimestamp', 'updatedAt'
                          ]);
         allow delete: if isOwner(userId) && isValidId(routerId);
+
+        match /chunks/{chunkId} {
+          allow get: if isOwner(userId) && isValidId(routerId) && isValidId(chunkId);
+          allow list: if isOwner(userId) && isValidId(routerId);
+          allow create: if isOwner(userId) &&
+                           isValidId(routerId) &&
+                           isValidId(chunkId) &&
+                           incoming().keys().hasAll([
+                             'userId', 'routerKey', 'chunkIndex', 'chunkCount', 'cardsJson', 'createdAt', 'updatedAt'
+                           ]) &&
+                           incoming().keys().hasOnly([
+                             'userId', 'routerKey', 'chunkIndex', 'chunkCount', 'cardsJson', 'createdAt', 'updatedAt'
+                           ]) &&
+                           hasValidServerTimestampsOnCreate() &&
+                           isValidInventoryChunk(incoming(), userId);
+          allow update: if isOwner(userId) &&
+                           isValidId(routerId) &&
+                           isValidId(chunkId) &&
+                           isValidInventoryChunk(incoming(), userId) &&
+                           incoming().userId == existing().userId &&
+                           hasValidServerTimestampsOnUpdate() &&
+                           incoming().diff(existing()).affectedKeys().hasOnly([
+                             'routerKey', 'chunkIndex', 'chunkCount', 'cardsJson', 'updatedAt'
+                           ]);
+          allow delete: if isOwner(userId) && isValidId(routerId) && isValidId(chunkId);
+        }
       }
 
       match /pos_agents/{agentId} {
@@ -1228,7 +1487,7 @@ service cloud.firestore {
         allow create: if isOwner(userId) &&
                          isValidId(batchDocId) &&
                          incoming().keys().hasAll(['userId', 'batchId', 'name', 'profileName', 'cardCount', 'price', 'localCreatedAt', 'createdAt', 'updatedAt']) &&
-                         incoming().keys().hasOnly(['userId', 'batchId', 'name', 'profileName', 'cardCount', 'price', 'localCreatedAt', 'createdAt', 'updatedAt']) &&
+                         incoming().keys().hasOnly(['userId', 'batchId', 'name', 'profileName', 'cardCount', 'price', 'cardsJson', 'routerIp', 'localCreatedAt', 'createdAt', 'updatedAt']) &&
                          hasValidServerTimestampsOnCreate() &&
                          isValidBatchHistory(incoming(), userId);
         allow update: if isOwner(userId) &&
@@ -1236,7 +1495,7 @@ service cloud.firestore {
                          isValidBatchHistory(incoming(), userId) &&
                          incoming().userId == existing().userId &&
                          hasValidServerTimestampsOnUpdate() &&
-                         incoming().diff(existing()).affectedKeys().hasOnly(['batchId', 'name', 'profileName', 'cardCount', 'price', 'localCreatedAt', 'updatedAt']);
+                         incoming().diff(existing()).affectedKeys().hasOnly(['batchId', 'name', 'profileName', 'cardCount', 'price', 'cardsJson', 'routerIp', 'localCreatedAt', 'updatedAt']);
         allow delete: if isOwner(userId) && isValidId(batchDocId);
       }
 
@@ -1260,6 +1519,156 @@ service cloud.firestore {
                          hasValidServerTimestampsOnUpdate() &&
                          incoming().diff(existing()).affectedKeys().hasOnly(['monthNameAr', 'totalRevenue', 'totalCost', 'netProfit', 'soldCardsCount', 'totalCardsCount', 'topSellingProfile', 'totalBytesConsumed', 'packageBreakdown', 'updatedAt']);
         allow delete: if isOwner(userId) && isValidMonthKeyFormat(monthKey);
+      }
+
+      match /session_archive/{sessionDocId} {
+        allow get: if isOwner(userId) && isValidId(sessionDocId);
+        allow list: if isOwner(userId);
+        allow create: if isOwner(userId) &&
+                         isValidId(sessionDocId) &&
+                         incoming().keys().hasAll([
+                           'userId', 'sessionId', 'username', 'ipAddress', 'macAddress', 'online',
+                           'loginTime', 'logoutTime', 'duration', 'bytesIn', 'bytesOut', 'totalBytes',
+                           'terminateReason', 'profile', 'price', 'nodeName', 'deviceModel', 'deviceBrand',
+                           'deviceCategory', 'packageLimitBytes', 'quotaExhausted', 'localTimestamp',
+                           'createdAt', 'updatedAt'
+                         ]) &&
+                         incoming().keys().hasOnly([
+                           'userId', 'sessionId', 'username', 'ipAddress', 'macAddress', 'online',
+                           'loginTime', 'logoutTime', 'duration', 'bytesIn', 'bytesOut', 'totalBytes',
+                           'terminateReason', 'profile', 'price', 'nodeName', 'deviceModel', 'deviceBrand',
+                           'deviceCategory', 'packageLimitBytes', 'quotaExhausted', 'localTimestamp',
+                           'createdAt', 'updatedAt'
+                         ]) &&
+                         hasValidServerTimestampsOnCreate() &&
+                         isValidSessionArchive(incoming(), userId);
+        allow update: if isOwner(userId) &&
+                         isValidId(sessionDocId) &&
+                         isValidSessionArchive(incoming(), userId) &&
+                         incoming().userId == existing().userId &&
+                         hasValidServerTimestampsOnUpdate() &&
+                         incoming().diff(existing()).affectedKeys().hasOnly([
+                           'sessionId', 'username', 'ipAddress', 'macAddress', 'online',
+                           'loginTime', 'logoutTime', 'duration', 'bytesIn', 'bytesOut', 'totalBytes',
+                           'terminateReason', 'profile', 'price', 'nodeName', 'deviceModel', 'deviceBrand',
+                           'deviceCategory', 'packageLimitBytes', 'quotaExhausted', 'localTimestamp',
+                           'updatedAt'
+                         ]);
+        allow delete: if isOwner(userId) && isValidId(sessionDocId);
+      }
+
+      match /user_login_history/{historyDocId} {
+        allow get: if isOwner(userId) && isValidId(historyDocId);
+        allow list: if isOwner(userId);
+        allow create: if isOwner(userId) &&
+                         isValidId(historyDocId) &&
+                         incoming().keys().hasAll([
+                           'userId', 'historyKey', 'username', 'loginTime', 'logoutTime', 'duration',
+                           'bytesIn', 'bytesOut', 'totalBytes', 'ipAddress', 'macAddress', 'deviceModel',
+                           'deviceBrand', 'deviceCategory', 'nodeName', 'profile', 'price', 'terminateReason',
+                           'packageLimitBytes', 'localTimestamp', 'createdAt', 'updatedAt'
+                         ]) &&
+                         incoming().keys().hasOnly([
+                           'userId', 'historyKey', 'username', 'loginTime', 'logoutTime', 'duration',
+                           'bytesIn', 'bytesOut', 'totalBytes', 'ipAddress', 'macAddress', 'deviceModel',
+                           'deviceBrand', 'deviceCategory', 'nodeName', 'profile', 'price', 'terminateReason',
+                           'packageLimitBytes', 'localTimestamp', 'createdAt', 'updatedAt'
+                         ]) &&
+                         hasValidServerTimestampsOnCreate() &&
+                         isValidUserLoginHistory(incoming(), userId);
+        allow update: if isOwner(userId) &&
+                         isValidId(historyDocId) &&
+                         isValidUserLoginHistory(incoming(), userId) &&
+                         incoming().userId == existing().userId &&
+                         hasValidServerTimestampsOnUpdate() &&
+                         incoming().diff(existing()).affectedKeys().hasOnly([
+                           'historyKey', 'username', 'loginTime', 'logoutTime', 'duration',
+                           'bytesIn', 'bytesOut', 'totalBytes', 'ipAddress', 'macAddress', 'deviceModel',
+                           'deviceBrand', 'deviceCategory', 'nodeName', 'profile', 'price', 'terminateReason',
+                           'packageLimitBytes', 'localTimestamp', 'updatedAt'
+                         ]);
+        allow delete: if isOwner(userId) && isValidId(historyDocId);
+      }
+
+      match /router_error_logs/{errorDocId} {
+        allow get: if isOwner(userId) && isValidId(errorDocId);
+        allow list: if isOwner(userId);
+        allow create: if isOwner(userId) &&
+                         isValidId(errorDocId) &&
+                         incoming().keys().hasAll([
+                           'userId', 'errorKey', 'localTimestamp', 'operation', 'errorMessage', 'details', 'createdAt', 'updatedAt'
+                         ]) &&
+                         incoming().keys().hasOnly([
+                           'userId', 'errorKey', 'localTimestamp', 'operation', 'errorMessage', 'details', 'createdAt', 'updatedAt'
+                         ]) &&
+                         hasValidServerTimestampsOnCreate() &&
+                         isValidRouterErrorLog(incoming(), userId);
+        allow update: if isOwner(userId) &&
+                         isValidId(errorDocId) &&
+                         isValidRouterErrorLog(incoming(), userId) &&
+                         incoming().userId == existing().userId &&
+                         hasValidServerTimestampsOnUpdate() &&
+                         incoming().diff(existing()).affectedKeys().hasOnly([
+                           'errorKey', 'localTimestamp', 'operation', 'errorMessage', 'details', 'updatedAt'
+                         ]);
+        allow delete: if isOwner(userId) && isValidId(errorDocId);
+      }
+
+      match /system_event_logs/{eventDocId} {
+        allow get: if isOwner(userId) && isValidId(eventDocId);
+        allow list: if isOwner(userId);
+        allow create: if isOwner(userId) &&
+                         isValidId(eventDocId) &&
+                         incoming().keys().hasAll([
+                           'userId', 'eventKey', 'localTimestamp', 'actionType', 'targetType', 'targetName',
+                           'description', 'operatorUsername', 'routerIp', 'status', 'details', 'createdAt', 'updatedAt'
+                         ]) &&
+                         incoming().keys().hasOnly([
+                           'userId', 'eventKey', 'localTimestamp', 'actionType', 'targetType', 'targetName',
+                           'description', 'operatorUsername', 'routerIp', 'status', 'details', 'createdAt', 'updatedAt'
+                         ]) &&
+                         hasValidServerTimestampsOnCreate() &&
+                         isValidSystemEventLog(incoming(), userId);
+        allow update: if isOwner(userId) &&
+                         isValidId(eventDocId) &&
+                         isValidSystemEventLog(incoming(), userId) &&
+                         incoming().userId == existing().userId &&
+                         hasValidServerTimestampsOnUpdate() &&
+                         incoming().diff(existing()).affectedKeys().hasOnly([
+                           'eventKey', 'localTimestamp', 'actionType', 'targetType', 'targetName',
+                           'description', 'operatorUsername', 'routerIp', 'status', 'details', 'updatedAt'
+                         ]);
+        allow delete: if isOwner(userId) && isValidId(eventDocId);
+      }
+
+      match /router_tasks/{taskDocId} {
+        allow get: if isOwner(userId) && isValidId(taskDocId);
+        allow list: if isOwner(userId);
+        allow create: if isOwner(userId) &&
+                         isValidId(taskDocId) &&
+                         incoming().keys().hasAll([
+                           'userId', 'taskKey', 'taskType', 'cardId', 'cardName', 'payloadJson',
+                           'localCreatedAt', 'retryCount', 'maxRetries', 'nextAttemptTimestamp', 'status',
+                           'lastError', 'routerIp', 'targetMode', 'actorUid', 'actorName', 'createdAt', 'updatedAt'
+                         ]) &&
+                         incoming().keys().hasOnly([
+                           'userId', 'taskKey', 'taskType', 'cardId', 'cardName', 'payloadJson',
+                           'localCreatedAt', 'retryCount', 'maxRetries', 'nextAttemptTimestamp', 'status',
+                           'lastError', 'routerIp', 'targetMode', 'actorUid', 'actorName', 'createdAt', 'updatedAt'
+                         ]) &&
+                         hasValidServerTimestampsOnCreate() &&
+                         isValidRouterTask(incoming(), userId);
+        allow update: if isOwner(userId) &&
+                         isValidId(taskDocId) &&
+                         isValidRouterTask(incoming(), userId) &&
+                         incoming().userId == existing().userId &&
+                         hasValidServerTimestampsOnUpdate() &&
+                         incoming().diff(existing()).affectedKeys().hasOnly([
+                           'taskKey', 'taskType', 'cardId', 'cardName', 'payloadJson',
+                           'localCreatedAt', 'retryCount', 'maxRetries', 'nextAttemptTimestamp', 'status',
+                           'lastError', 'routerIp', 'targetMode', 'actorUid', 'actorName', 'updatedAt'
+                         ]);
+        allow delete: if isOwner(userId) && isValidId(taskDocId);
       }
     }
   }

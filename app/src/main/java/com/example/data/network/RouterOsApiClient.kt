@@ -44,7 +44,7 @@ data class ResolvedCardTarget(
 class RouterOsApiClient {
 
     companion object {
-        private const val TRANSACTION_SO_TIMEOUT_MS = 35_000
+        private const val TRANSACTION_SO_TIMEOUT_MS = 45_000
         private const val MAX_WORD_LENGTH_BYTES = 16 * 1024 * 1024
     }
 
@@ -127,13 +127,12 @@ class RouterOsApiClient {
         handshakeTimeoutMs: Int,
         useTls: Boolean
     ): Socket {
-        val effectiveConnectTimeout = connectTimeoutMs.coerceIn(500, 15000)
-        val effectiveHandshakeTimeout = handshakeTimeoutMs.coerceIn(1000, 10000)
+        val effectiveConnectTimeout = connectTimeoutMs.coerceIn(1000, 20_000)
+        val effectiveHandshakeTimeout = handshakeTimeoutMs.coerceIn(2000, 15_000)
         val tcpSocket = NetworkUtils.createRoutedSocket(host)
         tcpSocket.tcpNoDelay = true
         tcpSocket.keepAlive = true
         tcpSocket.connect(resolveSocketAddress(host, port), effectiveConnectTimeout)
-        // Use tight read timeout during TLS handshake & /login so dead/non-API ports fail fast instead of stalling 25s
         tcpSocket.soTimeout = effectiveHandshakeTimeout
         if (!useTls) {
             return tcpSocket
@@ -252,8 +251,8 @@ class RouterOsApiClient {
                 var phase = "TCP_CONNECT"
                 val parsed = RouterConnectionParser.normalizeHostInput(host)
                 val cleanHost = parsed.host.ifBlank { host.trim() }
-                val effectiveConnectMs = timeoutMs.coerceIn(500, 15000)
-                val effectiveHandshakeMs = (effectiveConnectMs + 800).coerceIn(1200, 6000)
+                val effectiveConnectMs = timeoutMs.coerceIn(1000, 20_000)
+                val effectiveHandshakeMs = (effectiveConnectMs + 2500).coerceIn(3000, 12_000)
                 try {
                     closeSocketOnlyLocked()
                     synchronized(cmdSocketLock) { closeCmdSocketOnlyLocked() }
@@ -423,47 +422,47 @@ class RouterOsApiClient {
                 if (!ensureConnected()) {
                     return@withContext Result.failure(Exception("غير متصل بالراوتر عبر منفذ API ($lastPort)"))
                 }
-                val sentences = executeQueryWithProplist(
-                    command = "/ip/hotspot/user/print",
-                    proplist = ".id,name,password,profile,uptime,bytes-in,bytes-out,limit-uptime,limit-bytes-total,limit-bytes-out,limit-bytes-in,comment,disabled"
-                )
-                extractTrapMessageIfNoRe(sentences)?.let { trapMsg ->
-                    return@withContext Result.failure(Exception("تعذر جلب كروت الهوتسبوت: $trapMsg"))
-                }
                 val list = mutableListOf<HotspotCard>()
-                for (s in sentences) {
-                    if (s.firstOrNull() == "!re") {
-                        val map = parseSentenceToMap(s)
-                        val name = map["name"] ?: ""
-                        val comment = map["comment"] ?: ""
-                        val profile = map["profile"] ?: "default"
-                        val parsedPrice = extractPriceFromText(comment, profile, name)
-                        val upUsed = map["bytes-in"]?.let { com.example.data.network.NetworkUtils.parseSizeToBytes(it) } ?: 0L
-                        val downUsed = map["bytes-out"]?.let { com.example.data.network.NetworkUtils.parseSizeToBytes(it) } ?: 0L
-                        val totalLimit = map["limit-bytes-total"]?.let { com.example.data.network.NetworkUtils.parseSizeToBytes(it) } ?: 0L
-                        val outLimit = map["limit-bytes-out"]?.let { com.example.data.network.NetworkUtils.parseSizeToBytes(it) } ?: 0L
-                        val inLimit = map["limit-bytes-in"]?.let { com.example.data.network.NetworkUtils.parseSizeToBytes(it) } ?: 0L
-                        val effectiveLimit = if (totalLimit > 0L) totalLimit else if (outLimit > 0L) outLimit else inLimit
-                        val dateHint = com.example.data.network.NetworkUtils.parseRouterDateToEpoch(comment) ?: 0L
+                val controlSentences = executeQueryWithProplistStreaming(
+                    command = "/ip/hotspot/user/print",
+                    proplist = ".id,name,password,profile,uptime,bytes-in,bytes-out,limit-uptime,limit-bytes-total,limit-bytes-out,limit-bytes-in,comment,disabled",
+                    onAttemptStart = { list.clear() }
+                ) { s ->
+                    val map = parseSentenceToMap(s)
+                    val name = map["name"] ?: ""
+                    val comment = map["comment"] ?: ""
+                    val profile = map["profile"] ?: "default"
+                    val parsedPrice = extractPriceFromText(comment, profile, name)
+                    val upUsed = map["bytes-in"]?.let { com.example.data.network.NetworkUtils.parseSizeToBytes(it) } ?: 0L
+                    val downUsed = map["bytes-out"]?.let { com.example.data.network.NetworkUtils.parseSizeToBytes(it) } ?: 0L
+                    val totalLimit = map["limit-bytes-total"]?.let { com.example.data.network.NetworkUtils.parseSizeToBytes(it) } ?: 0L
+                    val outLimit = map["limit-bytes-out"]?.let { com.example.data.network.NetworkUtils.parseSizeToBytes(it) } ?: 0L
+                    val inLimit = map["limit-bytes-in"]?.let { com.example.data.network.NetworkUtils.parseSizeToBytes(it) } ?: 0L
+                    val effectiveLimit = if (totalLimit > 0L) totalLimit else if (outLimit > 0L) outLimit else inLimit
+                    val dateHint = com.example.data.network.NetworkUtils.parseRouterDateToEpoch(comment) ?: 0L
 
-                        list.add(
-                            HotspotCard(
-                                id = map[".id"] ?: "c_${list.size}",
-                                name = name,
-                                password = map["password"] ?: "",
-                                profile = profile,
-                                uptime = map["uptime"] ?: "0s",
-                                bytesIn = upUsed,
-                                bytesOut = downUsed,
-                                limitUptime = map["limit-uptime"] ?: "",
-                                limitBytesTotal = effectiveLimit,
-                                comment = comment,
-                                disabled = map["disabled"] == "true" || map["disabled"] == "yes",
-                                price = parsedPrice,
-                                cardType = "hotspot",
-                                createdAtHint = dateHint
-                            )
+                    list.add(
+                        HotspotCard(
+                            id = map[".id"] ?: "c_${list.size}",
+                            name = name,
+                            password = map["password"] ?: "",
+                            profile = profile,
+                            uptime = map["uptime"] ?: "0s",
+                            bytesIn = upUsed,
+                            bytesOut = downUsed,
+                            limitUptime = map["limit-uptime"] ?: "",
+                            limitBytesTotal = effectiveLimit,
+                            comment = comment,
+                            disabled = map["disabled"] == "true" || map["disabled"] == "yes",
+                            price = parsedPrice,
+                            cardType = "hotspot",
+                            createdAtHint = dateHint
                         )
+                    )
+                }
+                if (list.isEmpty()) {
+                    extractTrapMessageIfNoRe(controlSentences)?.let { trapMsg ->
+                        return@withContext Result.failure(Exception("تعذر جلب كروت الهوتسبوت: $trapMsg"))
                     }
                 }
                 Result.success(list)
@@ -2705,104 +2704,112 @@ class RouterOsApiClient {
         return withContext(Dispatchers.IO) {
             try {
                 val umProplist = ".id,name,username,password,actual-profile,profile,uptime,download-used,upload-used,download-limit,total-limit,transfer-limit,time-limit,creation-time,start-time,started,last-seen,last-logged-in,till-time,end-time,comment,disabled"
-                // Try v7 user-manager first
-                val v7Sentences = executeQueryWithProplist("/user-manager/user/print", umProplist)
-                val isV7Um = v7Sentences.any { it.firstOrNull() == "!re" }
-                val v7Trap = extractTrapMessageIfNoRe(v7Sentences)
-                val sentences = if (isV7Um) {
-                    v7Sentences
+                // Stream raw user maps cleanly per sentence to avoid holding tens of thousands of raw sentences in memory
+                val v7RawMaps = mutableListOf<Map<String, String>>()
+                val v7Ctrl = executeQueryWithProplistStreaming(
+                    command = "/user-manager/user/print",
+                    proplist = umProplist,
+                    onAttemptStart = { v7RawMaps.clear() }
+                ) { s ->
+                    v7RawMaps.add(parseSentenceToMap(s))
+                }
+                val isV7Um = v7RawMaps.isNotEmpty()
+                val rawMaps = if (isV7Um) {
+                    v7RawMaps
                 } else {
-                    // Try v6 /tool/user-manager/user
-                    val v6Sentences = executeQueryWithProplist("/tool/user-manager/user/print", umProplist)
-                    val v6Trap = extractTrapMessageIfNoRe(v6Sentences)
-                    if (v6Sentences.none { it.firstOrNull() == "!re" } && v7Trap != null && v6Trap != null) {
+                    val v7Trap = extractTrapMessageIfNoRe(v7Ctrl)
+                    val v6RawMaps = mutableListOf<Map<String, String>>()
+                    val v6Ctrl = executeQueryWithProplistStreaming(
+                        command = "/tool/user-manager/user/print",
+                        proplist = umProplist,
+                        onAttemptStart = { v6RawMaps.clear() }
+                    ) { s ->
+                        v6RawMaps.add(parseSentenceToMap(s))
+                    }
+                    val v6Trap = if (v6RawMaps.isEmpty()) extractTrapMessageIfNoRe(v6Ctrl) else null
+                    if (v6RawMaps.isEmpty() && v7Trap != null && v6Trap != null) {
                         return@withContext Result.failure(Exception("تعذر جلب كروت يوزرمانجر: $v7Trap"))
                     }
-                    v6Sentences
+                    v6RawMaps
                 }
 
                 // In RouterOS v7, active/assigned profiles & subscription timestamps often live in /user-manager/user-profile
                 val userProfileMap = mutableMapOf<String, Pair<String, String>>()
                 try {
-                    val upSentences = executeQueryWithProplist(
+                    executeQueryWithProplistStreaming(
                         command = if (isV7Um) "/user-manager/user-profile/print" else "/tool/user-manager/user-profile/print",
-                        proplist = "user,username,profile,end-time,till-time,state"
-                    )
-                    for (ups in upSentences) {
-                        if (ups.firstOrNull() == "!re") {
-                            val upMap = parseSentenceToMap(ups)
-                            val uName = (upMap["user"] ?: upMap["username"] ?: "").trim()
-                            val pName = (upMap["profile"] ?: "").trim()
-                            val endRaw = (upMap["end-time"] ?: upMap["till-time"] ?: "").trim()
-                            val state = (upMap["state"] ?: "").lowercase()
-                            if (uName.isNotBlank() && pName.isNotBlank()) {
-                                val existing = userProfileMap[uName.lowercase()]
-                                if (existing == null || state == "running-active" || state == "running") {
-                                    userProfileMap[uName.lowercase()] = pName to endRaw
-                                }
+                        proplist = "user,username,profile,end-time,till-time,state",
+                        onAttemptStart = { userProfileMap.clear() }
+                    ) { ups ->
+                        val upMap = parseSentenceToMap(ups)
+                        val uName = (upMap["user"] ?: upMap["username"] ?: "").trim()
+                        val pName = (upMap["profile"] ?: "").trim()
+                        val endRaw = (upMap["end-time"] ?: upMap["till-time"] ?: "").trim()
+                        val state = (upMap["state"] ?: "").lowercase()
+                        if (uName.isNotBlank() && pName.isNotBlank()) {
+                            val existing = userProfileMap[uName.lowercase()]
+                            if (existing == null || state == "running-active" || state == "running") {
+                                userProfileMap[uName.lowercase()] = pName to endRaw
                             }
                         }
                     }
                 } catch (_: Exception) {}
 
-                val list = mutableListOf<HotspotCard>()
-                for (s in sentences) {
-                    if (s.firstOrNull() == "!re") {
-                        val map = parseSentenceToMap(s)
-                        val name = map["name"] ?: map["username"] ?: ""
-                        if (name.isNotBlank()) {
-                            val comment = map["comment"] ?: ""
-                            val upEntry = userProfileMap[name.trim().lowercase()]
-                            val profile = map["actual-profile"]?.takeIf { it.isNotBlank() }
-                                ?: map["profile"]?.takeIf { it.isNotBlank() }
-                                ?: upEntry?.first?.takeIf { it.isNotBlank() }
-                                ?: "UserManager"
-                            val price = extractPriceFromText(comment, profile, name)
+                val list = ArrayList<HotspotCard>(rawMaps.size)
+                for (map in rawMaps) {
+                    val name = map["name"] ?: map["username"] ?: ""
+                    if (name.isNotBlank()) {
+                        val comment = map["comment"] ?: ""
+                        val upEntry = userProfileMap[name.trim().lowercase()]
+                        val profile = map["actual-profile"]?.takeIf { it.isNotBlank() }
+                            ?: map["profile"]?.takeIf { it.isNotBlank() }
+                            ?: upEntry?.first?.takeIf { it.isNotBlank() }
+                            ?: "UserManager"
+                        val price = extractPriceFromText(comment, profile, name)
 
-                            // MikroTik User Manager v6/v7:
-                            // download-used = Router to Client (Download) -> bytesOut
-                            // upload-used = Client to Router (Upload) -> bytesIn
-                            val downUsed = map["download-used"]?.let { com.example.data.network.NetworkUtils.parseSizeToBytes(it) } ?: 0L
-                            val upUsed = map["upload-used"]?.let { com.example.data.network.NetworkUtils.parseSizeToBytes(it) } ?: 0L
+                        // MikroTik User Manager v6/v7:
+                        // download-used = Router to Client (Download) -> bytesOut
+                        // upload-used = Client to Router (Upload) -> bytesIn
+                        val downUsed = map["download-used"]?.let { com.example.data.network.NetworkUtils.parseSizeToBytes(it) } ?: 0L
+                        val upUsed = map["upload-used"]?.let { com.example.data.network.NetworkUtils.parseSizeToBytes(it) } ?: 0L
 
-                            val downLimit = map["download-limit"]?.let { com.example.data.network.NetworkUtils.parseSizeToBytes(it) } ?: 0L
-                            val totalLimit = map["total-limit"]?.let { com.example.data.network.NetworkUtils.parseSizeToBytes(it) } ?: 0L
-                            val transLimit = map["transfer-limit"]?.let { com.example.data.network.NetworkUtils.parseSizeToBytes(it) } ?: 0L
+                        val downLimit = map["download-limit"]?.let { com.example.data.network.NetworkUtils.parseSizeToBytes(it) } ?: 0L
+                        val totalLimit = map["total-limit"]?.let { com.example.data.network.NetworkUtils.parseSizeToBytes(it) } ?: 0L
+                        val transLimit = map["transfer-limit"]?.let { com.example.data.network.NetworkUtils.parseSizeToBytes(it) } ?: 0L
 
-                            val bestLimit = if (totalLimit > 0L) totalLimit else if (transLimit > 0L) transLimit else downLimit
-                            val dateHint = listOfNotNull(
-                                map["creation-time"],
-                                map["start-time"],
-                                map["started"],
-                                comment.takeIf { it.isNotBlank() },
-                                map["last-seen"],
-                                map["last-logged-in"],
-                                map["till-time"],
-                                map["end-time"],
-                                upEntry?.second?.takeIf { it.isNotBlank() }
-                            ).firstNotNullOfOrNull { raw ->
-                                com.example.data.network.NetworkUtils.parseRouterDateToEpoch(raw)
-                            } ?: 0L
+                        val bestLimit = if (totalLimit > 0L) totalLimit else if (transLimit > 0L) transLimit else downLimit
+                        val dateHint = listOfNotNull(
+                            map["creation-time"],
+                            map["start-time"],
+                            map["started"],
+                            comment.takeIf { it.isNotBlank() },
+                            map["last-seen"],
+                            map["last-logged-in"],
+                            map["till-time"],
+                            map["end-time"],
+                            upEntry?.second?.takeIf { it.isNotBlank() }
+                        ).firstNotNullOfOrNull { raw ->
+                            com.example.data.network.NetworkUtils.parseRouterDateToEpoch(raw)
+                        } ?: 0L
 
-                            list.add(
-                                HotspotCard(
-                                    id = map[".id"] ?: "um_${list.size}",
-                                    name = name,
-                                    password = map["password"] ?: "",
-                                    profile = profile,
-                                    uptime = map["uptime"] ?: "0s",
-                                    bytesIn = upUsed,
-                                    bytesOut = downUsed,
-                                    limitUptime = map["time-limit"] ?: "",
-                                    limitBytesTotal = bestLimit,
-                                    comment = comment,
-                                    disabled = map["disabled"] == "true" || map["disabled"] == "yes",
-                                    price = price,
-                                    cardType = "usermanager",
-                                    createdAtHint = dateHint
-                                )
+                        list.add(
+                            HotspotCard(
+                                id = map[".id"] ?: "um_${list.size}",
+                                name = name,
+                                password = map["password"] ?: "",
+                                profile = profile,
+                                uptime = map["uptime"] ?: "0s",
+                                bytesIn = upUsed,
+                                bytesOut = downUsed,
+                                limitUptime = map["time-limit"] ?: "",
+                                limitBytesTotal = bestLimit,
+                                comment = comment,
+                                disabled = map["disabled"] == "true" || map["disabled"] == "yes",
+                                price = price,
+                                cardType = "usermanager",
+                                createdAtHint = dateHint
                             )
-                        }
+                        )
                     }
                 }
                 Result.success(list)
@@ -2975,8 +2982,8 @@ class RouterOsApiClient {
         if (cleanHost.isBlank() || cleanUser.isBlank()) return false
 
         val isLocal = RouterConnectionParser.isPrivateOrLocalIpv4(cleanHost)
-        val reconnectConnectMs = lastConnectTimeoutMs.coerceIn(800, if (isLocal) 2200 else 3200)
-        val reconnectHandshakeMs = (reconnectConnectMs + 900).coerceIn(1500, 4500)
+        val reconnectConnectMs = lastConnectTimeoutMs.coerceIn(1500, if (isLocal) 4500 else 9000)
+        val reconnectHandshakeMs = (reconnectConnectMs + 2000).coerceIn(3000, if (isLocal) 6500 else 12_000)
 
         return try {
             val sock = createRouterSocket(
@@ -3011,8 +3018,8 @@ class RouterOsApiClient {
         if (cleanHost.isBlank() || cleanUser.isBlank()) return false
 
         val isLocal = RouterConnectionParser.isPrivateOrLocalIpv4(cleanHost)
-        val reconnectConnectMs = lastConnectTimeoutMs.coerceIn(800, if (isLocal) 2200 else 3200)
-        val reconnectHandshakeMs = (reconnectConnectMs + 900).coerceIn(1500, 4500)
+        val reconnectConnectMs = lastConnectTimeoutMs.coerceIn(1500, if (isLocal) 4500 else 9000)
+        val reconnectHandshakeMs = (reconnectConnectMs + 2000).coerceIn(3000, if (isLocal) 6500 else 12_000)
 
         return try {
             val sock = createRouterSocket(
@@ -3054,6 +3061,41 @@ class RouterOsApiClient {
         val fallback = mutableListOf(command)
         fallback.addAll(extraArgs)
         return executeSentence(fallback)
+    }
+
+    private fun executeQueryWithProplistStreaming(
+        command: String,
+        proplist: String,
+        extraArgs: List<String> = emptyList(),
+        onAttemptStart: () -> Unit = {},
+        onReSentence: (List<String>) -> Unit
+    ): List<List<String>> {
+        val withProps = mutableListOf(command, "=.proplist=$proplist")
+        withProps.addAll(extraArgs)
+        var reCount = 0
+        val control = executeSentenceStreaming(
+            words = withProps,
+            onAttemptStart = {
+                reCount = 0
+                onAttemptStart()
+            },
+            onReSentence = { sentence ->
+                reCount++
+                onReSentence(sentence)
+            }
+        )
+        val hasTrap = control.any { it.firstOrNull() == "!trap" }
+        if (reCount > 0 && !hasTrap) return control
+        if (!hasTrap && control.any { it.firstOrNull() == "!done" }) return control
+        val fallback = mutableListOf(command)
+        fallback.addAll(extraArgs)
+        return executeSentenceStreaming(
+            words = fallback,
+            onAttemptStart = {
+                onAttemptStart()
+            },
+            onReSentence = onReSentence
+        )
     }
 
     fun executeCommandSentence(words: List<String>): List<List<String>> = synchronized(cmdSocketLock) {
@@ -3152,10 +3194,84 @@ class RouterOsApiClient {
                 return@synchronized sentences
             } catch (e: Exception) {
                 closeSocketOnlyLocked()
+                val isIdempotentRead = words.firstOrNull()?.let {
+                    it.endsWith("/print") || it == "/system/identity/print"
+                } == true
                 val shouldRetry = attempts < 2 &&
                     !isExplicitlyClosed &&
                     lastHost.isNotBlank() &&
                     (e is java.io.EOFException ||
+                        (isIdempotentRead && e is java.net.SocketTimeoutException) ||
+                        (e is java.net.SocketException && e !is java.net.ConnectException) ||
+                        (e is java.io.IOException &&
+                            e !is java.net.SocketTimeoutException &&
+                            e !is java.net.ConnectException &&
+                            e !is java.net.UnknownHostException &&
+                            e !is java.net.NoRouteToHostException &&
+                            e !is javax.net.ssl.SSLException))
+                if (!shouldRetry) {
+                    throw e
+                }
+            }
+        }
+        return@synchronized emptyList()
+    }
+
+    fun executeSentenceStreaming(
+        words: List<String>,
+        onAttemptStart: () -> Unit = {},
+        onReSentence: (List<String>) -> Unit
+    ): List<List<String>> = synchronized(socketLock) {
+        if (isExplicitlyClosed) {
+            throw IllegalStateException("تم إغلاق الاتصال بالراوتر")
+        }
+        var attempts = 0
+        while (attempts < 2) {
+            attempts++
+            try {
+                onAttemptStart()
+                val s = socket
+                if (s == null || s.isClosed || !s.isConnected || s.isInputShutdown || s.isOutputShutdown) {
+                    if (lastHost.isNotBlank() && lastUsername.isNotBlank()) {
+                        val reconnected = reconnectInternalLocked()
+                        if (!reconnected) {
+                            throw IllegalStateException("تعذر إعادة الاتصال براوتر ميكروتك عبر منفذ API ($lastPort)")
+                        }
+                    } else {
+                        throw IllegalStateException("لا توجد جلسة اتصال نشطة بالراوتر")
+                    }
+                }
+                val out = outStream ?: throw IllegalStateException("Socket output stream is null")
+                val inS = inStream ?: throw IllegalStateException("Socket input stream is null")
+
+                val controlSentences = performSentenceExchangeStreaming(out, inS, words, onReSentence)
+                val hasFatal = controlSentences.any { it.firstOrNull() == "!fatal" }
+                if (hasFatal) {
+                    closeSocketOnlyLocked()
+                    if (attempts < 2 && !isExplicitlyClosed && lastHost.isNotBlank()) {
+                        continue
+                    }
+                    throw java.io.IOException("أغلق راوتر ميكروتك جلسة API (!fatal)")
+                }
+                val hasDone = controlSentences.any { it.firstOrNull() == "!done" }
+                if (!hasDone) {
+                    closeSocketOnlyLocked()
+                    if (attempts < 2 && !isExplicitlyClosed && lastHost.isNotBlank()) {
+                        continue
+                    }
+                    throw java.io.EOFException("انقطعت استجابة راوتر ميكروتك قبل اكتمالها")
+                }
+                return@synchronized controlSentences
+            } catch (e: Exception) {
+                closeSocketOnlyLocked()
+                val isIdempotentRead = words.firstOrNull()?.let {
+                    it.endsWith("/print") || it == "/system/identity/print"
+                } == true
+                val shouldRetry = attempts < 2 &&
+                    !isExplicitlyClosed &&
+                    lastHost.isNotBlank() &&
+                    (e is java.io.EOFException ||
+                        (isIdempotentRead && e is java.net.SocketTimeoutException) ||
                         (e is java.net.SocketException && e !is java.net.ConnectException) ||
                         (e is java.io.IOException &&
                             e !is java.net.SocketTimeoutException &&
@@ -3192,6 +3308,38 @@ class RouterOsApiClient {
             if (first == "!done" || first == "!fatal") break
         }
         return sentences
+    }
+
+    private fun performSentenceExchangeStreaming(
+        out: OutputStream,
+        inS: InputStream,
+        words: List<String>,
+        onReSentence: (List<String>) -> Unit
+    ): List<List<String>> {
+        for (word in words) {
+            writeWord(out, word)
+        }
+        out.write(0x00) // End of sentence
+        out.flush()
+
+        val controlSentences = mutableListOf<List<String>>()
+        while (true) {
+            val sentence = mutableListOf<String>()
+            while (true) {
+                val word = readWord(inS)
+                if (word.isEmpty()) break
+                sentence.add(word)
+            }
+            if (sentence.isEmpty()) break
+            val first = sentence.firstOrNull() ?: ""
+            if (first == "!re") {
+                onReSentence(sentence)
+            } else {
+                controlSentences.add(sentence)
+                if (first == "!done" || first == "!fatal") break
+            }
+        }
+        return controlSentences
     }
 
     private fun extractTrapMessageIfNoRe(sentences: List<List<String>>): String? {

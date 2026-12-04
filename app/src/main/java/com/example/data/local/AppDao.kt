@@ -20,8 +20,14 @@ interface AppDao {
     @Query("SELECT * FROM saved_routers WHERE ipAddress = :ipAddress LIMIT 1")
     suspend fun getSavedRouterByIp(ipAddress: String): SavedRouterEntity?
 
+    @Query("SELECT * FROM saved_routers WHERE ipAddress = :ipAddress AND isPlatformMode = :isPlatformMode LIMIT 1")
+    suspend fun getSavedRouterByIpAndMode(ipAddress: String, isPlatformMode: Boolean): SavedRouterEntity?
+
     @Query("UPDATE saved_routers SET inventorySyncedAt = :syncedAt WHERE ipAddress = :ipAddress")
     suspend fun updateSavedRouterInventorySyncedAt(ipAddress: String, syncedAt: Long)
+
+    @Query("UPDATE saved_routers SET inventorySyncedAt = :syncedAt WHERE ipAddress = :ipAddress AND isPlatformMode = :isPlatformMode")
+    suspend fun updateSavedRouterInventorySyncedAtByMode(ipAddress: String, isPlatformMode: Boolean, syncedAt: Long)
 
     @Query("DELETE FROM saved_routers WHERE id = :id")
     suspend fun deleteSavedRouter(id: Long)
@@ -140,6 +146,9 @@ interface AppDao {
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun insertOrUpdateSessions(sessions: List<SessionArchiveEntity>)
 
+    @Query("SELECT * FROM session_archive ORDER BY timestamp DESC LIMIT :limit")
+    suspend fun getRecentArchivedSessionsSync(limit: Int = 200): List<SessionArchiveEntity>
+
     @Query("UPDATE session_archive SET isOnline = 0, logoutTime = :logoutTime, terminateReason = :reason, isQuotaExhausted = :isQuotaExhausted WHERE sessionId = :sessionId")
     suspend fun markSessionOffline(sessionId: String, logoutTime: String, reason: String, isQuotaExhausted: Boolean)
 
@@ -149,8 +158,14 @@ interface AppDao {
     @Query("SELECT * FROM router_error_logs ORDER BY timestamp DESC LIMIT 50")
     fun getAllErrorLogs(): Flow<List<RouterErrorLogEntity>>
 
+    @Query("SELECT * FROM router_error_logs ORDER BY timestamp DESC LIMIT :limit")
+    suspend fun getRecentErrorLogsSync(limit: Int = 50): List<RouterErrorLogEntity>
+
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun insertErrorLog(log: RouterErrorLogEntity)
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun insertOrUpdateErrorLogs(logs: List<RouterErrorLogEntity>)
 
     // ==========================================
     // User Login & Device History per Subscriber
@@ -161,11 +176,17 @@ interface AppDao {
     @Query("SELECT * FROM user_login_history ORDER BY timestamp DESC LIMIT 5000")
     fun getAllLoginHistory(): Flow<List<UserLoginHistoryEntity>>
 
+    @Query("SELECT * FROM user_login_history ORDER BY timestamp DESC LIMIT :limit")
+    suspend fun getRecentLoginHistorySync(limit: Int = 150): List<UserLoginHistoryEntity>
+
     @Query("SELECT * FROM user_login_history WHERE username = :username AND logoutTime = 'متصل الآن' ORDER BY timestamp DESC LIMIT 1")
     suspend fun getActiveLoginForUser(username: String): UserLoginHistoryEntity?
 
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun insertLoginHistory(entry: UserLoginHistoryEntity): Long
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun insertOrUpdateLoginHistories(entries: List<UserLoginHistoryEntity>)
 
     @Query("UPDATE user_login_history SET bytesIn = :bytesIn, bytesOut = :bytesOut, totalBytes = :totalBytes, duration = :duration WHERE username = :username AND logoutTime = 'متصل الآن'")
     suspend fun updateActiveLoginStats(username: String, bytesIn: Long, bytesOut: Long, totalBytes: Long, duration: String)
@@ -221,8 +242,14 @@ interface AppDao {
     @Query("SELECT * FROM system_event_logs WHERE actionType = :actionType ORDER BY timestamp DESC")
     fun getSystemEventLogsByAction(actionType: String): Flow<List<SystemEventLogEntity>>
 
+    @Query("SELECT * FROM system_event_logs ORDER BY timestamp DESC LIMIT :limit")
+    suspend fun getRecentSystemEventLogsSync(limit: Int = 100): List<SystemEventLogEntity>
+
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun insertSystemEventLog(log: SystemEventLogEntity): Long
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun insertOrUpdateSystemEventLogs(logs: List<SystemEventLogEntity>)
 
     @Query("DELETE FROM system_event_logs WHERE id = :id")
     suspend fun deleteSystemEventLogById(id: Long)
@@ -251,11 +278,20 @@ interface AppDao {
     @Query("SELECT * FROM local_cards ORDER BY createdTimestamp DESC")
     fun getAllLocalCardsFlow(): Flow<List<LocalCardEntity>>
 
+    @Query("SELECT * FROM local_cards WHERE routerIp = :routerIp OR routerIp = '' ORDER BY createdTimestamp DESC")
+    fun getLocalCardsForRouterOrLegacyFlow(routerIp: String): Flow<List<LocalCardEntity>>
+
     @Query("SELECT * FROM local_cards ORDER BY createdTimestamp DESC")
     suspend fun getAllLocalCardsSync(): List<LocalCardEntity>
 
+    @Query("SELECT * FROM local_cards WHERE routerIp = :routerIp ORDER BY createdTimestamp DESC")
+    suspend fun getLocalCardsByRouterSync(routerIp: String): List<LocalCardEntity>
+
     @Query("SELECT * FROM local_cards WHERE name = :cardName LIMIT 1")
     suspend fun getLocalCardByName(cardName: String): LocalCardEntity?
+
+    @Query("SELECT * FROM local_cards WHERE name = :cardName AND routerIp = :routerIp LIMIT 1")
+    suspend fun getLocalCardByNameAndRouter(cardName: String, routerIp: String): LocalCardEntity?
 
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun insertOrUpdateLocalCard(card: LocalCardEntity)
@@ -265,6 +301,15 @@ interface AppDao {
 
     @Query("DELETE FROM local_cards WHERE name = :cardName")
     suspend fun deleteLocalCardByName(cardName: String)
+
+    @Query("DELETE FROM local_cards WHERE name = :cardName AND (routerIp = :routerIp OR routerIp = '')")
+    suspend fun deleteLocalCardByNameAndRouter(cardName: String, routerIp: String)
+
+    @Query("DELETE FROM local_cards WHERE routerIp = :routerIp")
+    suspend fun clearLocalCardsForRouter(routerIp: String)
+
+    @Query("DELETE FROM local_cards WHERE routerIp = ''")
+    suspend fun deleteLegacyUnscopedCards()
 
     @Query("DELETE FROM local_cards")
     suspend fun clearAllLocalCards()
@@ -302,8 +347,14 @@ interface AppDao {
     @Query("SELECT COUNT(*) FROM router_task_queue WHERE status = 'PENDING'")
     suspend fun getPendingTaskCount(): Int
 
+    @Query("SELECT * FROM router_task_queue ORDER BY createdAt DESC LIMIT :limit")
+    suspend fun getRecentRouterTasksSync(limit: Int = 100): List<RouterTaskEntity>
+
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun insertTask(task: RouterTaskEntity): Long
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun insertOrUpdateTasks(tasks: List<RouterTaskEntity>)
 
     @androidx.room.Update
     suspend fun updateTask(task: RouterTaskEntity)

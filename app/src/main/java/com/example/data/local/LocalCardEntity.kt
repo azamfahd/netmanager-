@@ -2,12 +2,13 @@ package com.example.data.local
 
 import androidx.room.Entity
 import androidx.room.Index
-import androidx.room.PrimaryKey
 import com.example.data.model.HotspotCard
 
 @Entity(
     tableName = "local_cards",
+    primaryKeys = ["name", "routerIp"],
     indices = [
+        Index(value = ["routerIp"]),
         Index(value = ["createdTimestamp"]),
         Index(value = ["profile"]),
         Index(value = ["disabled"]),
@@ -16,8 +17,8 @@ import com.example.data.model.HotspotCard
     ]
 )
 data class LocalCardEntity(
-    @PrimaryKey
     val name: String,
+    val routerIp: String = "",
     val cardId: String,
     val password: String = "",
     val profile: String = "",
@@ -58,12 +59,14 @@ data class LocalCardEntity(
         fun fromHotspotCard(
             card: HotspotCard,
             existingCreatedTs: Long? = null,
-            source: String = "router"
+            source: String = "router",
+            routerIp: String = ""
         ): LocalCardEntity {
             val now = System.currentTimeMillis()
             val resolvedCreated = existingCreatedTs?.takeIf { it > 0L } ?: now
             return LocalCardEntity(
                 name = card.name,
+                routerIp = routerIp,
                 cardId = card.id,
                 password = card.password,
                 profile = card.profile,
@@ -84,3 +87,4 @@ data class LocalCardEntity(
         }
     }
 }
+

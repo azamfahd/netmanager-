@@ -17,5 +17,6 @@ data class MonthlyProfitRecordEntity(
     val totalCardsCount: Int = 0,
     val topSellingProfile: String = "",
     val totalBytesConsumed: Long = 0L,
-    val lastUpdatedTimestamp: Long = System.currentTimeMillis()
+    val lastUpdatedTimestamp: Long = System.currentTimeMillis(),
+    val packageBreakdownJson: String = ""
 )

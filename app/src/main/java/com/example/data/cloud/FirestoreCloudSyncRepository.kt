@@ -1,16 +1,23 @@
 package com.example.data.cloud
 
 import android.content.Context
+import android.util.Log
 import com.example.R
 import com.example.data.local.BatchHistoryEntity
+import com.example.data.local.LocalSecretCipher
 import com.example.data.local.MonthlyProfitRecordEntity
 import com.example.data.local.PackagePricingEntity
 import com.example.data.local.PosAgentEntity
 import com.example.data.local.PosCardAssignmentEntity
 import com.example.data.local.PosPaymentEntity
 import com.example.data.local.RouterCacheManager
+import com.example.data.local.RouterErrorLogEntity
 import com.example.data.local.RouterSnapshot
+import com.example.data.local.RouterTaskEntity
 import com.example.data.local.SavedRouterEntity
+import com.example.data.local.SessionArchiveEntity
+import com.example.data.local.SystemEventLogEntity
+import com.example.data.local.UserLoginHistoryEntity
 import com.example.data.model.FinanceCloudValidator
 import com.example.data.model.MonthlyPackageSales
 import com.example.data.model.MonthlyPackageSalesCloud
@@ -20,8 +27,10 @@ import com.example.data.model.MonthlySalesSummary
 import com.google.firebase.Firebase
 import com.google.firebase.auth.FirebaseAuth
 import com.google.firebase.auth.auth
+import com.google.firebase.firestore.CollectionReference
 import com.google.firebase.firestore.DocumentReference
 import com.google.firebase.firestore.DocumentSnapshot
+import com.google.firebase.firestore.FieldPath
 import com.google.firebase.firestore.FieldValue
 import com.google.firebase.firestore.FirebaseFirestore
 import com.google.firebase.firestore.FirebaseFirestoreException
@@ -32,6 +41,7 @@ import kotlinx.coroutines.flow.catch
 import kotlinx.coroutines.flow.emitAll
 import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.flow.map
+import java.util.concurrent.ConcurrentHashMap
 
 class FirestoreCloudSyncRepository(
     private val db: FirebaseFirestore,
@@ -42,6 +52,24 @@ class FirestoreCloudSyncRepository(
             context.applicationContext.getString(R.string.firestore_database_id)
         )
     )
+
+    // Tracks confirmed cloud document paths from real-time listeners and prior writes to avoid
+    // redundant docRef.get() roundtrips on every subsequent update.
+    private val knownExistingDocPaths = ConcurrentHashMap.newKeySet<String>()
+    @Volatile
+    private var cachedUidForPaths: String? = null
+
+    fun clearKnownDocCache() {
+        knownExistingDocPaths.clear()
+        cachedUidForPaths = null
+    }
+
+    private fun ensurePathCacheForUid(uid: String) {
+        if (cachedUidForPaths != uid) {
+            knownExistingDocPaths.clear()
+            cachedUidForPaths = uid
+        }
+    }
 
     private fun requireUserId(): String {
         return auth.currentUser?.uid?.takeIf { it.isNotBlank() }
@@ -57,11 +85,15 @@ class FirestoreCloudSyncRepository(
     ): Flow<T> = flow {
         val currentUid = requireUserId()
         check(currentUid == uid) { "Signed-in user changed; refusing stale collection listener." }
+        ensurePathCacheForUid(uid)
         val path = "users/$uid/$collectionName"
         emitAll(
             userDoc(uid).collection(collectionName)
                 .snapshots()
-                .map { snapshot -> mapper(snapshot.documents) }
+                .map { snapshot ->
+                    snapshot.documents.forEach { doc -> knownExistingDocPaths.add(doc.reference.path) }
+                    mapper(snapshot.documents)
+                }
                 .catch { error ->
                     val firestoreError = generateSequence(error) { it.cause }
                         .filterIsInstance<FirebaseFirestoreException>()
@@ -89,6 +121,30 @@ class FirestoreCloudSyncRepository(
                 it.toObject(CloudRouterInventory::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
             }
         }
+
+    suspend fun fetchInventoryChunks(uid: String, routerDocId: String): List<CloudInventoryChunk> {
+        if (uid.isBlank() || routerDocId.isBlank()) return emptyList()
+        val path = "users/$uid/router_inventories/$routerDocId/chunks"
+        return try {
+            val currentUid = requireUserId()
+            check(currentUid == uid) { "Signed-in user changed." }
+            val snap = userDoc(uid)
+                .collection("router_inventories")
+                .document(routerDocId)
+                .collection("chunks")
+                .get()
+                .awaitFirestore()
+            snap.documents.mapNotNull {
+                knownExistingDocPaths.add(it.reference.path)
+                it.toObject(CloudInventoryChunk::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
+            }.sortedBy { it.chunkIndex }
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            Log.w(TAG, "fetchInventoryChunks failed at $path: ${e.message}")
+            emptyList()
+        }
+    }
 
     fun observePosAgents(uid: String): Flow<List<CloudPosAgent>> =
         observeSubcollection(uid, "pos_agents") { docs ->
@@ -122,6 +178,41 @@ class FirestoreCloudSyncRepository(
         observeSubcollection(uid, "batch_history") { docs ->
             docs.mapNotNull {
                 it.toObject(CloudBatchHistory::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
+            }
+        }
+
+    fun observeSessionArchive(uid: String): Flow<List<CloudSessionArchive>> =
+        observeSubcollection(uid, "session_archive") { docs ->
+            docs.mapNotNull {
+                it.toObject(CloudSessionArchive::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
+            }
+        }
+
+    fun observeUserLoginHistory(uid: String): Flow<List<CloudUserLoginHistory>> =
+        observeSubcollection(uid, "user_login_history") { docs ->
+            docs.mapNotNull {
+                it.toObject(CloudUserLoginHistory::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
+            }
+        }
+
+    fun observeRouterErrorLogs(uid: String): Flow<List<CloudRouterErrorLog>> =
+        observeSubcollection(uid, "router_error_logs") { docs ->
+            docs.mapNotNull {
+                it.toObject(CloudRouterErrorLog::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
+            }
+        }
+
+    fun observeSystemEventLogs(uid: String): Flow<List<CloudSystemEventLog>> =
+        observeSubcollection(uid, "system_event_logs") { docs ->
+            docs.mapNotNull {
+                it.toObject(CloudSystemEventLog::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
+            }
+        }
+
+    fun observeRouterTasks(uid: String): Flow<List<CloudRouterTask>> =
+        observeSubcollection(uid, "router_tasks") { docs ->
+            docs.mapNotNull {
+                it.toObject(CloudRouterTask::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
             }
         }
 
@@ -183,12 +274,25 @@ class FirestoreCloudSyncRepository(
         updateMap: Map<String, Any>
     ): Result<Unit> {
         return try {
+            if (knownExistingDocPaths.contains(docRef.path)) {
+                try {
+                    docRef.update(updateMap).awaitFirestore()
+                    return Result.success(Unit)
+                } catch (e: FirebaseFirestoreException) {
+                    if (e.code == FirebaseFirestoreException.Code.NOT_FOUND) {
+                        knownExistingDocPaths.remove(docRef.path)
+                    } else {
+                        throw e
+                    }
+                }
+            }
             val existingSnap = docRef.get().awaitFirestore()
             if (existingSnap.exists()) {
                 docRef.update(updateMap).awaitFirestore()
             } else {
                 docRef.set(createMap).awaitFirestore()
             }
+            knownExistingDocPaths.add(docRef.path)
             Result.success(Unit)
         } catch (e: CancellationException) {
             throw e
@@ -198,10 +302,57 @@ class FirestoreCloudSyncRepository(
         }
     }
 
+    private suspend fun batchUpsertByDocIds(
+        colRef: CollectionReference,
+        items: List<Triple<String, Map<String, Any>, Map<String, Any>>>
+    ): Result<Unit> {
+        if (items.isEmpty()) return Result.success(Unit)
+        val distinctItems = items.distinctBy { it.first }
+        return try {
+            val unknownIds = distinctItems
+                .map { it.first }
+                .filter { !knownExistingDocPaths.contains(colRef.document(it).path) }
+            val confirmedOnServer = mutableSetOf<String>()
+            unknownIds.chunked(30).forEach { idChunk ->
+                if (idChunk.isNotEmpty()) {
+                    val snap = colRef.whereIn(FieldPath.documentId(), idChunk).get().awaitFirestore()
+                    snap.documents.forEach { doc ->
+                        knownExistingDocPaths.add(doc.reference.path)
+                        confirmedOnServer.add(doc.id)
+                    }
+                }
+            }
+
+            distinctItems.chunked(350).forEach { chunk ->
+                val batch = db.batch()
+                val writtenRefs = mutableListOf<DocumentReference>()
+                chunk.forEach { (docId, createMap, updateMap) ->
+                    val docRef = colRef.document(docId)
+                    val isExisting = knownExistingDocPaths.contains(docRef.path) || confirmedOnServer.contains(docId)
+                    if (isExisting) {
+                        batch.update(docRef, updateMap)
+                    } else {
+                        batch.set(docRef, createMap)
+                    }
+                    writtenRefs.add(docRef)
+                }
+                batch.commit().awaitFirestore()
+                writtenRefs.forEach { knownExistingDocPaths.add(it.path) }
+            }
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.WRITE, colRef.path)
+            Result.failure(e)
+        }
+    }
+
     suspend fun upsertUserProfile(email: String, displayName: String): Result<Unit> {
         var path = "users/unauthenticated/profile/account"
         return try {
             val uid = requireUserId()
+            ensurePathCacheForUid(uid)
             val docRef = userDoc(uid).collection("profile").document("account")
             path = docRef.path
             val cleanEmail = email.trim().take(200)
@@ -232,8 +383,9 @@ class FirestoreCloudSyncRepository(
 
     fun routerDocId(router: SavedRouterEntity): String {
         val cleanIp = router.ipAddress.trim()
+        val prefix = if (router.isPlatformMode || router.connectionKind == "WEB_PORTAL") "p_" else "r_"
         return if (cleanIp.isNotBlank()) {
-            FinanceCloudValidator.sanitizeFirestoreDocId("r_$cleanIp")
+            FinanceCloudValidator.sanitizeFirestoreDocId("$prefix$cleanIp")
         } else {
             "router_${router.id}"
         }
@@ -243,6 +395,7 @@ class FirestoreCloudSyncRepository(
         var path = "users/unauthenticated/saved_routers"
         return try {
             val uid = requireUserId()
+            ensurePathCacheForUid(uid)
             val docId = routerDocId(router)
             val docRef = userDoc(uid).collection("saved_routers").document(docId)
             path = docRef.path
@@ -250,7 +403,8 @@ class FirestoreCloudSyncRepository(
             val cleanIp = router.ipAddress.trim().ifBlank { "0.0.0.0" }.take(200)
             val cleanPort = router.port.coerceIn(1, 65535).toLong()
             val cleanUser = router.username.trim().take(100)
-            val cleanPass = router.password.take(200).takeIf { it.isNotEmpty() }
+            val plainPass = LocalSecretCipher.decryptLocal(router.password)
+            val cleanPass = LocalSecretCipher.encryptForCloud(plainPass, uid).take(380).takeIf { it.isNotEmpty() }
             val lastConn = router.lastConnectedTime.coerceAtLeast(0L)
             val cleanKind = router.connectionKind.trim().takeIf {
                 it in setOf("AUTO_MIKROTIK", "API_VIA_PLATFORM", "SESSION_EXTRACTED", "WEB_PORTAL")
@@ -310,6 +464,7 @@ class FirestoreCloudSyncRepository(
             val docRef = userDoc(uid).collection("saved_routers").document(docId)
             path = docRef.path
             docRef.delete().awaitFirestore()
+            knownExistingDocPaths.remove(docRef.path)
             Result.success(Unit)
         } catch (e: CancellationException) {
             throw e
@@ -319,22 +474,25 @@ class FirestoreCloudSyncRepository(
         }
     }
 
-    fun routerInventoryDocId(ipOrKey: String): String {
+    fun routerInventoryDocId(ipOrKey: String, isPlatformMode: Boolean = false): String {
         val clean = ipOrKey.trim().ifBlank { "default" }
-        return FinanceCloudValidator.sanitizeFirestoreDocId("inv_$clean").take(128)
+        val prefix = if (isPlatformMode) "inv_p_" else "inv_"
+        return FinanceCloudValidator.sanitizeFirestoreDocId("$prefix$clean").take(128)
     }
 
     suspend fun syncRouterInventory(
         snapshot: RouterSnapshot,
         connectionKind: String = "AUTO_MIKROTIK",
         platformBaseUrl: String = "",
-        platformEndpointsJson: String = ""
+        platformEndpointsJson: String = "",
+        isPlatformMode: Boolean = (connectionKind == "WEB_PORTAL" || connectionKind == "SESSION_EXTRACTED")
     ): Result<Unit> {
         if (snapshot.isDemo || snapshot.ipAddress.isBlank()) return Result.success(Unit)
         var path = "users/unauthenticated/router_inventories"
         return try {
             val uid = requireUserId()
-            val docId = routerInventoryDocId(snapshot.ipAddress)
+            ensurePathCacheForUid(uid)
+            val docId = routerInventoryDocId(snapshot.ipAddress, isPlatformMode)
             val docRef = userDoc(uid).collection("router_inventories").document(docId)
             path = docRef.path
 
@@ -346,8 +504,11 @@ class FirestoreCloudSyncRepository(
             val cleanBaseUrl = platformBaseUrl.trim().take(500)
             val cleanEndpoints = platformEndpointsJson.take(50_000)
 
-            // Guard combined document size safely below 1 MiB limit
-            val cardsJson = RouterCacheManager.serializeCardsJson(snapshot.cards, maxBytes = 650_000)
+            // Multi-document chunking avoids silent card truncation beyond 620KB compressed payload
+            val chunks = RouterCacheManager.serializeCardsChunks(snapshot.cards, maxChunkBytes = 620_000)
+                .take(50)
+            val primaryCardsJson = chunks.firstOrNull() ?: "[]"
+            val chunkCount = chunks.size.coerceAtLeast(1).toLong()
             val profilesJson = RouterCacheManager.serializeProfilesJson(snapshot.profiles, maxBytes = 100_000)
             val nodesJson = RouterCacheManager.serializeNodesJson(snapshot.nodes, maxBytes = 100_000)
             val serversJson = RouterCacheManager.serializeServersJson(snapshot.servers, maxBytes = 50_000)
@@ -365,7 +526,8 @@ class FirestoreCloudSyncRepository(
                 "cardsCount" to snapshot.cards.size.coerceIn(0, 100_000).toLong(),
                 "profilesCount" to snapshot.profiles.size.coerceIn(0, 10_000).toLong(),
                 "nodesCount" to snapshot.nodes.size.coerceIn(0, 10_000).toLong(),
-                "cardsJson" to cardsJson,
+                "chunkCount" to chunkCount,
+                "cardsJson" to primaryCardsJson,
                 "profilesJson" to profilesJson,
                 "nodesJson" to nodesJson,
                 "serversJson" to serversJson,
@@ -384,7 +546,8 @@ class FirestoreCloudSyncRepository(
                 "cardsCount" to snapshot.cards.size.coerceIn(0, 100_000).toLong(),
                 "profilesCount" to snapshot.profiles.size.coerceIn(0, 10_000).toLong(),
                 "nodesCount" to snapshot.nodes.size.coerceIn(0, 10_000).toLong(),
-                "cardsJson" to cardsJson,
+                "chunkCount" to chunkCount,
+                "cardsJson" to primaryCardsJson,
                 "profilesJson" to profilesJson,
                 "nodesJson" to nodesJson,
                 "serversJson" to serversJson,
@@ -392,7 +555,68 @@ class FirestoreCloudSyncRepository(
                 "snapshotTimestamp" to ts,
                 "updatedAt" to FieldValue.serverTimestamp()
             )
-            upsertPreservingCreatedAt(docRef, createMap, updateMap)
+            val primaryRes = upsertPreservingCreatedAt(docRef, createMap, updateMap)
+            if (primaryRes.isFailure) return primaryRes
+
+            // Manage overflow chunks in chunks subcollection only when needed or stale chunks exist
+            val chunksCol = docRef.collection("chunks")
+            val neededOverflow = (1 until chunks.size)
+            val existingChunkIds = if (chunkCount > 1L || knownExistingDocPaths.any { it.startsWith("${docRef.path}/chunks/") }) {
+                runCatching { chunksCol.get().awaitFirestore().documents }.getOrDefault(emptyList()).map {
+                    knownExistingDocPaths.add(it.reference.path)
+                    it.id
+                }.toSet()
+            } else {
+                emptySet()
+            }
+            if (chunks.size > 1 || existingChunkIds.isNotEmpty()) {
+                val chunkBatch = db.batch()
+                var ops = 0
+                for (idx in neededOverflow) {
+                    val cDocId = "chunk_$idx"
+                    val cRef = chunksCol.document(cDocId)
+                    if (existingChunkIds.contains(cDocId)) {
+                        chunkBatch.update(
+                            cRef,
+                            mapOf(
+                                "routerKey" to docId,
+                                "chunkIndex" to idx.toLong(),
+                                "chunkCount" to chunkCount,
+                                "cardsJson" to chunks[idx],
+                                "updatedAt" to FieldValue.serverTimestamp()
+                            )
+                        )
+                    } else {
+                        chunkBatch.set(
+                            cRef,
+                            mapOf(
+                                "userId" to uid,
+                                "routerKey" to docId,
+                                "chunkIndex" to idx.toLong(),
+                                "chunkCount" to chunkCount,
+                                "cardsJson" to chunks[idx],
+                                "createdAt" to FieldValue.serverTimestamp(),
+                                "updatedAt" to FieldValue.serverTimestamp()
+                            )
+                        )
+                    }
+                    knownExistingDocPaths.add(cRef.path)
+                    ops++
+                }
+                existingChunkIds.filter { cid ->
+                    val idx = cid.removePrefix("chunk_").toIntOrNull()
+                    idx == null || idx !in neededOverflow
+                }.forEach { staleId ->
+                    val sRef = chunksCol.document(staleId)
+                    chunkBatch.delete(sRef)
+                    knownExistingDocPaths.remove(sRef.path)
+                    ops++
+                }
+                if (ops > 0) {
+                    chunkBatch.commit().awaitFirestore()
+                }
+            }
+            Result.success(Unit)
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
@@ -401,14 +625,26 @@ class FirestoreCloudSyncRepository(
         }
     }
 
-    suspend fun deleteRouterInventory(ipOrKey: String): Result<Unit> {
+    suspend fun deleteRouterInventory(ipOrKey: String, isPlatformMode: Boolean = false): Result<Unit> {
         var path = "users/unauthenticated/router_inventories"
         return try {
             val uid = requireUserId()
-            val docId = routerInventoryDocId(ipOrKey)
+            val docId = routerInventoryDocId(ipOrKey, isPlatformMode)
             val docRef = userDoc(uid).collection("router_inventories").document(docId)
             path = docRef.path
+            runCatching {
+                val chunkDocs = docRef.collection("chunks").get().awaitFirestore().documents
+                if (chunkDocs.isNotEmpty()) {
+                    val b = db.batch()
+                    chunkDocs.forEach { d ->
+                        b.delete(d.reference)
+                        knownExistingDocPaths.remove(d.reference.path)
+                    }
+                    b.commit().awaitFirestore()
+                }
+            }
             docRef.delete().awaitFirestore()
+            knownExistingDocPaths.remove(docRef.path)
             Result.success(Unit)
         } catch (e: CancellationException) {
             throw e
@@ -422,6 +658,7 @@ class FirestoreCloudSyncRepository(
         var path = "users/unauthenticated/pos_agents"
         return try {
             val uid = requireUserId()
+            ensurePathCacheForUid(uid)
             require(agent.id >= 0L) { "Agent ID must be non-negative" }
             val docId = "agent_${agent.id}"
             val docRef = userDoc(uid).collection("pos_agents").document(docId)
@@ -471,6 +708,7 @@ class FirestoreCloudSyncRepository(
             val docRef = userDoc(uid).collection("pos_agents").document("agent_$agentId")
             path = docRef.path
             docRef.delete().awaitFirestore()
+            knownExistingDocPaths.remove(docRef.path)
             Result.success(Unit)
         } catch (e: CancellationException) {
             throw e
@@ -484,6 +722,7 @@ class FirestoreCloudSyncRepository(
         var path = "users/unauthenticated/pos_payments"
         return try {
             val uid = requireUserId()
+            ensurePathCacheForUid(uid)
             val docId = "pay_${payment.id}"
             val docRef = userDoc(uid).collection("pos_payments").document(docId)
             path = docRef.path
@@ -528,6 +767,7 @@ class FirestoreCloudSyncRepository(
             val docRef = userDoc(uid).collection("pos_payments").document("pay_$paymentId")
             path = docRef.path
             docRef.delete().awaitFirestore()
+            knownExistingDocPaths.remove(docRef.path)
             Result.success(Unit)
         } catch (e: CancellationException) {
             throw e
@@ -542,9 +782,23 @@ class FirestoreCloudSyncRepository(
         var path = "users/unauthenticated/pos_card_assignments"
         return try {
             val uid = requireUserId()
+            ensurePathCacheForUid(uid)
             val colRef = userDoc(uid).collection("pos_card_assignments")
             path = colRef.path
-            val existingDocs = colRef.get().awaitFirestore().documents.associateBy { it.id }
+            val targetDocIds = assignments.map { a ->
+                val safeCard = FinanceCloudValidator.sanitizeFirestoreDocId(a.cardName)
+                "asg_${a.agentId}_$safeCard".take(128)
+            }.distinct()
+            val existingDocs = mutableMapOf<String, DocumentSnapshot>()
+            targetDocIds.chunked(30).forEach { idChunk ->
+                if (idChunk.isNotEmpty()) {
+                    val snap = colRef.whereIn(FieldPath.documentId(), idChunk).get().awaitFirestore()
+                    snap.documents.forEach {
+                        knownExistingDocPaths.add(it.reference.path)
+                        existingDocs[it.id] = it
+                    }
+                }
+            }
 
             val opsToWrite = mutableListOf<Pair<DocumentReference, Pair<Boolean, Map<String, Any>>>>()
             assignments.forEach { a ->
@@ -617,6 +871,7 @@ class FirestoreCloudSyncRepository(
                     } else {
                         batch.set(docRef, payload)
                     }
+                    knownExistingDocPaths.add(docRef.path)
                 }
                 batch.commit().awaitFirestore()
             }
@@ -633,6 +888,7 @@ class FirestoreCloudSyncRepository(
         var path = "users/unauthenticated/package_pricing"
         return try {
             val uid = requireUserId()
+            ensurePathCacheForUid(uid)
             val cleanProfile = pricing.profileName.trim()
             require(cleanProfile.isNotEmpty()) { "Package profileName cannot be blank" }
             val docId = FinanceCloudValidator.sanitizeFirestoreDocId(cleanProfile)
@@ -671,6 +927,7 @@ class FirestoreCloudSyncRepository(
         var path = "users/unauthenticated/batch_history"
         return try {
             val uid = requireUserId()
+            ensurePathCacheForUid(uid)
             val docId = FinanceCloudValidator.sanitizeFirestoreDocId(batchEntity.batchId)
             val docRef = userDoc(uid).collection("batch_history").document(docId)
             path = docRef.path
@@ -679,6 +936,8 @@ class FirestoreCloudSyncRepository(
             val cleanProfile = batchEntity.profileName.trim().take(120)
             val cleanCount = batchEntity.cardCount.coerceIn(0, 100_000).toLong()
             val cleanPrice = batchEntity.price.trim().take(60)
+            val cleanCardsJson = RouterCacheManager.compressTextIfLarge(batchEntity.cardsJson, maxBytes = 270_000)
+            val cleanRouterIp = batchEntity.routerIp.trim().take(200)
             val cleanCreated = batchEntity.createdAt.coerceAtLeast(0L)
 
             val createMap = mapOf(
@@ -688,6 +947,8 @@ class FirestoreCloudSyncRepository(
                 "profileName" to cleanProfile,
                 "cardCount" to cleanCount,
                 "price" to cleanPrice,
+                "cardsJson" to cleanCardsJson,
+                "routerIp" to cleanRouterIp,
                 "localCreatedAt" to cleanCreated,
                 "createdAt" to FieldValue.serverTimestamp(),
                 "updatedAt" to FieldValue.serverTimestamp()
@@ -698,6 +959,8 @@ class FirestoreCloudSyncRepository(
                 "profileName" to cleanProfile,
                 "cardCount" to cleanCount,
                 "price" to cleanPrice,
+                "cardsJson" to cleanCardsJson,
+                "routerIp" to cleanRouterIp,
                 "localCreatedAt" to cleanCreated,
                 "updatedAt" to FieldValue.serverTimestamp()
             )
@@ -718,6 +981,7 @@ class FirestoreCloudSyncRepository(
             val docRef = userDoc(uid).collection("batch_history").document(docId)
             path = docRef.path
             docRef.delete().awaitFirestore()
+            knownExistingDocPaths.remove(docRef.path)
             Result.success(Unit)
         } catch (e: CancellationException) {
             throw e
@@ -727,14 +991,236 @@ class FirestoreCloudSyncRepository(
         }
     }
 
+    fun sessionArchiveDocId(sessionId: String): String =
+        FinanceCloudValidator.sanitizeFirestoreDocId("sess_${sessionId.trim()}").take(128)
+
+    suspend fun syncSessionArchives(sessions: List<SessionArchiveEntity>): Result<Unit> {
+        if (sessions.isEmpty()) return Result.success(Unit)
+        val uid = try {
+            requireUserId().also { ensurePathCacheForUid(it) }
+        } catch (e: Exception) {
+            return Result.failure(e)
+        }
+        val colRef = userDoc(uid).collection("session_archive")
+        val ops = sessions.take(200).mapNotNull { s ->
+            val rawId = s.sessionId.trim()
+            if (rawId.isBlank()) return@mapNotNull null
+            val docId = sessionArchiveDocId(rawId)
+            val cleanTs = s.timestamp.coerceAtLeast(0L)
+            val updateMap = mapOf(
+                "sessionId" to rawId.take(120),
+                "username" to s.username.trim().take(120),
+                "ipAddress" to s.ipAddress.trim().take(100),
+                "macAddress" to s.macAddress.trim().take(64),
+                "online" to s.isOnline,
+                "loginTime" to s.loginTime.trim().take(80),
+                "logoutTime" to s.logoutTime.trim().take(80),
+                "duration" to s.duration.trim().take(60),
+                "bytesIn" to s.bytesIn.coerceAtLeast(0L),
+                "bytesOut" to s.bytesOut.coerceAtLeast(0L),
+                "totalBytes" to s.totalBytes.coerceAtLeast(0L),
+                "terminateReason" to s.terminateReason.trim().take(200),
+                "profile" to s.profile.trim().take(120),
+                "price" to s.price.trim().take(60),
+                "nodeName" to s.nodeName.trim().take(120),
+                "deviceModel" to s.deviceModel.trim().take(120),
+                "deviceBrand" to s.deviceBrand.trim().take(80),
+                "deviceCategory" to s.deviceCategory.trim().take(60),
+                "packageLimitBytes" to s.packageLimitBytes.coerceAtLeast(0L),
+                "quotaExhausted" to s.isQuotaExhausted,
+                "localTimestamp" to cleanTs,
+                "updatedAt" to FieldValue.serverTimestamp()
+            )
+            val createMap = updateMap + mapOf(
+                "userId" to uid,
+                "createdAt" to FieldValue.serverTimestamp()
+            )
+            Triple(docId, createMap, updateMap)
+        }
+        return batchUpsertByDocIds(colRef, ops)
+    }
+
+    fun loginHistoryDocId(entry: UserLoginHistoryEntity): String {
+        val safeUser = FinanceCloudValidator.sanitizeFirestoreDocId(entry.username)
+        return "lh_${entry.timestamp.coerceAtLeast(0L)}_$safeUser".take(128)
+    }
+
+    suspend fun syncUserLoginHistories(entries: List<UserLoginHistoryEntity>): Result<Unit> {
+        if (entries.isEmpty()) return Result.success(Unit)
+        val uid = try {
+            requireUserId().also { ensurePathCacheForUid(it) }
+        } catch (e: Exception) {
+            return Result.failure(e)
+        }
+        val colRef = userDoc(uid).collection("user_login_history")
+        val ops = entries.take(150).mapNotNull { e ->
+            if (e.username.isBlank()) return@mapNotNull null
+            val docId = loginHistoryDocId(e)
+            val cleanTs = e.timestamp.coerceAtLeast(0L)
+            val updateMap = mapOf(
+                "historyKey" to docId,
+                "username" to e.username.trim().take(120),
+                "loginTime" to e.loginTime.trim().take(80),
+                "logoutTime" to e.logoutTime.trim().take(80),
+                "duration" to e.duration.trim().take(60),
+                "bytesIn" to e.bytesIn.coerceAtLeast(0L),
+                "bytesOut" to e.bytesOut.coerceAtLeast(0L),
+                "totalBytes" to e.totalBytes.coerceAtLeast(0L),
+                "ipAddress" to e.ipAddress.trim().take(100),
+                "macAddress" to e.macAddress.trim().take(64),
+                "deviceModel" to e.deviceModel.trim().take(120),
+                "deviceBrand" to e.deviceBrand.trim().take(80),
+                "deviceCategory" to e.deviceCategory.trim().take(60),
+                "nodeName" to e.nodeName.trim().take(120),
+                "profile" to e.profile.trim().take(120),
+                "price" to e.price.trim().take(60),
+                "terminateReason" to e.terminateReason.trim().take(200),
+                "packageLimitBytes" to e.packageLimitBytes.coerceAtLeast(0L),
+                "localTimestamp" to cleanTs,
+                "updatedAt" to FieldValue.serverTimestamp()
+            )
+            val createMap = updateMap + mapOf(
+                "userId" to uid,
+                "createdAt" to FieldValue.serverTimestamp()
+            )
+            Triple(docId, createMap, updateMap)
+        }
+        return batchUpsertByDocIds(colRef, ops)
+    }
+
+    fun errorLogDocId(log: RouterErrorLogEntity): String {
+        val safeOp = FinanceCloudValidator.sanitizeFirestoreDocId(log.operation)
+        return "err_${log.timestamp.coerceAtLeast(0L)}_$safeOp".take(128)
+    }
+
+    suspend fun syncRouterErrorLogs(logs: List<RouterErrorLogEntity>): Result<Unit> {
+        if (logs.isEmpty()) return Result.success(Unit)
+        val uid = try {
+            requireUserId().also { ensurePathCacheForUid(it) }
+        } catch (e: Exception) {
+            return Result.failure(e)
+        }
+        val colRef = userDoc(uid).collection("router_error_logs")
+        val ops = logs.take(50).map { log ->
+            val docId = errorLogDocId(log)
+            val cleanTs = log.timestamp.coerceAtLeast(0L)
+            val updateMap = mapOf(
+                "errorKey" to docId,
+                "localTimestamp" to cleanTs,
+                "operation" to log.operation.trim().ifBlank { "ERROR" }.take(80),
+                "errorMessage" to log.errorMessage.trim().take(500),
+                "details" to log.details.trim().take(500),
+                "updatedAt" to FieldValue.serverTimestamp()
+            )
+            val createMap = updateMap + mapOf(
+                "userId" to uid,
+                "createdAt" to FieldValue.serverTimestamp()
+            )
+            Triple(docId, createMap, updateMap)
+        }
+        return batchUpsertByDocIds(colRef, ops)
+    }
+
+    fun systemEventLogDocId(log: SystemEventLogEntity): String {
+        val safeAct = FinanceCloudValidator.sanitizeFirestoreDocId(log.actionType).take(32)
+        val safeTarget = FinanceCloudValidator.sanitizeFirestoreDocId(log.targetName).take(48)
+        return "evt_${log.timestamp.coerceAtLeast(0L)}_${safeAct}_$safeTarget".take(128)
+    }
+
+    suspend fun syncSystemEventLogs(logs: List<SystemEventLogEntity>): Result<Unit> {
+        if (logs.isEmpty()) return Result.success(Unit)
+        val uid = try {
+            requireUserId().also { ensurePathCacheForUid(it) }
+        } catch (e: Exception) {
+            return Result.failure(e)
+        }
+        val colRef = userDoc(uid).collection("system_event_logs")
+        val ops = logs.take(100).map { log ->
+            val docId = systemEventLogDocId(log)
+            val cleanTs = log.timestamp.coerceAtLeast(0L)
+            val updateMap = mapOf(
+                "eventKey" to docId,
+                "localTimestamp" to cleanTs,
+                "actionType" to log.actionType.trim().ifBlank { "حدث" }.take(80),
+                "targetType" to log.targetType.trim().take(80),
+                "targetName" to log.targetName.trim().take(150),
+                "description" to log.description.trim().take(600),
+                "operatorUsername" to log.operatorUsername.trim().take(100),
+                "routerIp" to log.routerIp.trim().take(200),
+                "status" to log.status.trim().ifBlank { "SUCCESS" }.take(40),
+                "details" to log.details.trim().take(600),
+                "updatedAt" to FieldValue.serverTimestamp()
+            )
+            val createMap = updateMap + mapOf(
+                "userId" to uid,
+                "createdAt" to FieldValue.serverTimestamp()
+            )
+            Triple(docId, createMap, updateMap)
+        }
+        return batchUpsertByDocIds(colRef, ops)
+    }
+
+    fun routerTaskDocId(task: RouterTaskEntity): String {
+        val safeType = FinanceCloudValidator.sanitizeFirestoreDocId(task.taskType).take(32)
+        val safeCard = FinanceCloudValidator.sanitizeFirestoreDocId(task.cardName).take(48)
+        return "tsk_${task.createdAt.coerceAtLeast(0L)}_${safeType}_$safeCard".take(128)
+    }
+
+    suspend fun syncRouterTasks(tasks: List<RouterTaskEntity>): Result<Unit> {
+        if (tasks.isEmpty()) return Result.success(Unit)
+        val uid = try {
+            requireUserId().also { ensurePathCacheForUid(it) }
+        } catch (e: Exception) {
+            return Result.failure(e)
+        }
+        val colRef = userDoc(uid).collection("router_tasks")
+        val ops = tasks.take(100).map { task ->
+            val docId = routerTaskDocId(task)
+            val cleanStatus = task.status.trim().takeIf {
+                it in setOf("PENDING", "PROCESSING", "FAILED", "COMPLETED")
+            } ?: "PENDING"
+            val cleanMode = task.targetMode.trim().takeIf {
+                it in setOf("API", "PLATFORM")
+            } ?: "API"
+            val updateMap = mapOf(
+                "taskKey" to docId,
+                "taskType" to task.taskType.trim().ifBlank { "EDIT_CARD" }.take(60),
+                "cardId" to task.cardId.trim().take(120),
+                "cardName" to task.cardName.trim().take(120),
+                "payloadJson" to task.payloadJson.take(10_000),
+                "localCreatedAt" to task.createdAt.coerceAtLeast(0L),
+                "retryCount" to task.retryCount.coerceIn(0, 100).toLong(),
+                "maxRetries" to task.maxRetries.coerceIn(1, 100).toLong(),
+                "nextAttemptTimestamp" to task.nextAttemptTimestamp.coerceAtLeast(0L),
+                "status" to cleanStatus,
+                "lastError" to task.lastError.orEmpty().take(500),
+                "routerIp" to task.routerIp.trim().take(200),
+                "targetMode" to cleanMode,
+                "actorUid" to task.actorUid.trim().take(128),
+                "actorName" to task.actorName.trim().take(120),
+                "updatedAt" to FieldValue.serverTimestamp()
+            )
+            val createMap = updateMap + mapOf(
+                "userId" to uid,
+                "createdAt" to FieldValue.serverTimestamp()
+            )
+            Triple(docId, createMap, updateMap)
+        }
+        return batchUpsertByDocIds(colRef, ops)
+    }
+
     suspend fun syncMonthlyProfits(summaries: List<MonthlySalesSummary>): Result<Unit> {
         if (summaries.isEmpty()) return Result.success(Unit)
         var path = "users/unauthenticated/monthly_profits"
         return try {
             val uid = requireUserId()
+            ensurePathCacheForUid(uid)
             val colRef = userDoc(uid).collection("monthly_profits")
             path = colRef.path
-            val existingDocs = colRef.get().awaitFirestore().documents.associateBy { it.id }
+            val existingDocs = colRef.get().awaitFirestore().documents.associateBy {
+                knownExistingDocPaths.add(it.reference.path)
+                it.id
+            }
 
             val batch = db.batch()
             var ops = 0
@@ -757,6 +1243,7 @@ class FirestoreCloudSyncRepository(
                         put("updatedAt", FieldValue.serverTimestamp())
                     }
                     batch.update(colRef.document(candidate.monthKey), updatePayload)
+                    knownExistingDocPaths.add(colRef.document(candidate.monthKey).path)
                     ops++
                 } else {
                     val createPayload = candidate.toCreateMap().toMutableMap().apply {
@@ -764,6 +1251,7 @@ class FirestoreCloudSyncRepository(
                         put("updatedAt", FieldValue.serverTimestamp())
                     }
                     batch.set(colRef.document(candidate.monthKey), createPayload)
+                    knownExistingDocPaths.add(colRef.document(candidate.monthKey).path)
                     ops++
                 }
             }
@@ -782,6 +1270,22 @@ class FirestoreCloudSyncRepository(
     suspend fun syncMonthlyProfitEntities(entities: List<MonthlyProfitRecordEntity>): Result<Unit> {
         if (entities.isEmpty()) return Result.success(Unit)
         val summaries = entities.map { entity ->
+            val parsedBreakdown = RouterCacheManager.parsePackageBreakdownJson(entity.packageBreakdownJson)
+            val resolvedBreakdown = if (parsedBreakdown.isNotEmpty()) {
+                parsedBreakdown
+            } else if (entity.topSellingProfile.isNotBlank()) {
+                listOf(
+                    MonthlyPackageSales(
+                        packageName = entity.topSellingProfile,
+                        cardsSold = entity.soldCardsCount,
+                        totalRevenue = entity.totalRevenue,
+                        netProfit = entity.netProfit,
+                        sharePercentage = 100f
+                    )
+                )
+            } else {
+                emptyList()
+            }
             MonthlySalesSummary(
                 monthKey = entity.monthKey,
                 monthName = entity.monthNameAr,
@@ -791,21 +1295,13 @@ class FirestoreCloudSyncRepository(
                 totalCardsSold = entity.soldCardsCount,
                 totalCardsGenerated = entity.totalCardsCount,
                 totalBytesConsumed = entity.totalBytesConsumed,
-                packageBreakdown = if (entity.topSellingProfile.isNotBlank()) {
-                    listOf(
-                        MonthlyPackageSales(
-                            packageName = entity.topSellingProfile,
-                            cardsSold = entity.soldCardsCount,
-                            totalRevenue = entity.totalRevenue,
-                            netProfit = entity.netProfit,
-                            sharePercentage = 100f
-                        )
-                    )
-                } else {
-                    emptyList()
-                }
+                packageBreakdown = resolvedBreakdown
             )
         }
         return syncMonthlyProfits(summaries)
+    }
+
+    private companion object {
+        const val TAG = "FirestoreCloudSyncRepo"
     }
 }

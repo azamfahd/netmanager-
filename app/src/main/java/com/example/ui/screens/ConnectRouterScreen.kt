@@ -138,7 +138,6 @@ fun ConnectRouterScreen(
     val discoveredRouter by viewModel.discoveredRouter.collectAsStateWithLifecycle()
     val isDiscovering by viewModel.isDiscovering.collectAsStateWithLifecycle()
     val savedRouters by viewModel.savedRouters.collectAsStateWithLifecycle()
-    val fallbackWebPortalUrl by viewModel.fallbackWebPortalUrl.collectAsStateWithLifecycle()
     val snackbarHostState = remember { SnackbarHostState() }
     val listState = rememberLazyListState()
     val updateCheckState by viewModel.updateCheckState.collectAsStateWithLifecycle()
@@ -176,7 +175,7 @@ fun ConnectRouterScreen(
     var password by remember {
         mutableStateOf(
             if (formPrefs.getBoolean("remember_credentials", true)) {
-                formPrefs.getString("saved_password", "") ?: ""
+                com.example.data.local.LocalSecretCipher.decryptLocal(formPrefs.getString("saved_password", "") ?: "")
             } else {
                 ""
             }
@@ -184,9 +183,9 @@ fun ConnectRouterScreen(
     }
     var isPasswordVisible by remember { mutableStateOf(false) }
 
-    // Two clean modes ONLY:
-    // 1) false (default): Auto MikroTik Network Connection -> connects natively into our app (NEVER opens browser)
-    // 2) true: Custom Server / Domain / Platform -> custom IP, domain, URL, or subscribed intermediary web platform
+    // Two completely isolated modes:
+    // 1) false (default): Direct MikroTik Connection -> connects directly into the native app UI and syncs locally + to Cloud Firestore
+    // 2) true: Standalone Custom Platform Mode -> independent web portal session completely separate from native MikroTik state
     var isCustomPlatformMode by remember {
         val migratedV3 = formPrefs.getBoolean("two_mode_default_v3", false)
         val initialCustom = if (!migratedV3) {
@@ -195,9 +194,6 @@ fun ConnectRouterScreen(
             formPrefs.getBoolean("use_custom_platform_mode_v3", false)
         }
         mutableStateOf(initialCustom)
-    }
-    var preferWebPlatformBrowser by remember {
-        mutableStateOf(formPrefs.getBoolean("prefer_web_platform_browser", false))
     }
     var showAdvancedSettings by remember { mutableStateOf(false) }
     var manualIp by remember { mutableStateOf(formPrefs.getString("manual_ip", "") ?: "") }
@@ -213,15 +209,17 @@ fun ConnectRouterScreen(
     // Pre-fill saved username/password if blank on launch
     LaunchedEffect(savedRouters) {
         val latestRouter = savedRouters.firstOrNull()
-        if (latestRouter != null && rememberCredentials && password.isBlank() && latestRouter.password.isNotBlank()) {
+        val latestPlainPass = com.example.data.local.LocalSecretCipher.decryptLocal(latestRouter?.password)
+        if (latestRouter != null && rememberCredentials && password.isBlank() && latestPlainPass.isNotBlank()) {
             val match = savedRouters.firstOrNull {
                 username.isBlank() || it.username.equals(username, ignoreCase = true)
             } ?: latestRouter
             if (username.isBlank() || username == "admin") {
                 username = match.username
             }
-            if (match.password.isNotBlank()) {
-                password = match.password
+            val matchPlain = com.example.data.local.LocalSecretCipher.decryptLocal(match.password)
+            if (matchPlain.isNotBlank()) {
+                password = matchPlain
             }
         }
     }
@@ -231,7 +229,6 @@ fun ConnectRouterScreen(
         password,
         rememberCredentials,
         isCustomPlatformMode,
-        preferWebPlatformBrowser,
         manualIp,
         autoIpOverride,
         autoCustomPortText,
@@ -244,10 +241,12 @@ fun ConnectRouterScreen(
         formPrefs.edit()
             .putString("username", username)
             .putBoolean("remember_credentials", rememberCredentials)
-            .putString("saved_password", if (rememberCredentials) password else "")
+            .putString(
+                "saved_password",
+                if (rememberCredentials && password.isNotEmpty()) com.example.data.local.LocalSecretCipher.encryptLocal(password) else ""
+            )
             .putBoolean("use_custom_platform_mode_v3", isCustomPlatformMode)
             .putBoolean("two_mode_default_v3", true)
-            .putBoolean("prefer_web_platform_browser", preferWebPlatformBrowser)
             .putString("manual_ip", manualIp)
             .putString("auto_ip_override", autoIpOverride)
             .putString("auto_custom_port_text", autoCustomPortText)
@@ -276,12 +275,6 @@ fun ConnectRouterScreen(
             }
             if (parsed.useHttps != null) {
                 manualUseHttps = parsed.useHttps
-            }
-            val isWebScheme = rawText.contains("http://", ignoreCase = true) ||
-                rawText.contains("https://", ignoreCase = true) ||
-                extractedHost.contains("apluswifi.com", ignoreCase = true)
-            if (isWebScheme && parsed.port !in listOf(8728, 8729)) {
-                preferWebPlatformBrowser = true
             }
             viewModel.probeCustomHost(extractedHost, parsed.port, showToast = false)
         }
@@ -400,9 +393,9 @@ fun ConnectRouterScreen(
                             )
                             Text(
                                 text = if (!isCustomPlatformMode) {
-                                    "الاتصال التلقائي بالراوتر • داخل النظام"
+                                    "الميكروتك المباشر • داخل النظام والتخزين السحابي"
                                 } else {
-                                    "دومين / منصة مخصصة (IP أو وسيط)"
+                                    "منصة مخصصة مستقلة • دومين أو IP خاص"
                                 },
                                 style = MaterialTheme.typography.labelSmall,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant
@@ -644,9 +637,9 @@ fun ConnectRouterScreen(
                                 Column {
                                     Text(
                                         text = if (!isCustomPlatformMode) {
-                                            "التعرف التلقائي على الميكروتك"
+                                            "الاتصال المباشر بالميكروتك"
                                         } else {
-                                            "سيرفر / دومين أو منصة مخصصة"
+                                            "دخول المنصة المخصصة المستقلة"
                                         },
                                         fontWeight = FontWeight.Bold,
                                         style = MaterialTheme.typography.titleSmall,
@@ -658,9 +651,9 @@ fun ConnectRouterScreen(
                                     )
                                     Text(
                                         text = if (!isCustomPlatformMode) {
-                                            "يجلب جميع البيانات إلى النظام مباشرةً بدون متصفح"
+                                            "يتصل بالراوتر مباشرة ويجلب البيانات ويحفظها في التخزين السحابي"
                                         } else {
-                                            "للدخول عبر IP أو دومين أو المنصة المشترك بها"
+                                            "تعمل كمنصة مستقلة بالكامل بدون اختلاط بواجهة الميكروتك"
                                         },
                                         style = MaterialTheme.typography.labelSmall,
                                         fontSize = 10.sp,
@@ -770,10 +763,8 @@ fun ConnectRouterScreen(
                                                     443, 8443 -> "HTTPS REST ($activePort)"
                                                     else -> "API ($activePort)"
                                                 }
-                                            } else if (preferWebPlatformBrowser) {
-                                                "متصفح المنصة"
                                             } else {
-                                                "منفذ $activePort"
+                                                "منصة مستقلة ($activePort)"
                                             },
                                             style = MaterialTheme.typography.labelMedium,
                                             fontFamily = FontFamily.Monospace,
@@ -913,9 +904,9 @@ fun ConnectRouterScreen(
 
                             Text(
                                 text = if (!isCustomPlatformMode) {
-                                    "• تأكد من اتصال الهاتف بنفس شبكة الواي فاي للراوتر، وصحة اسم المستخدم وكلمة المرور، وتفعيل خدمة API في الراوتر (IP -> Services)."
+                                    "• تأكد من اتصال الهاتف بنفس شبكة الواي فاي للراوتر (أو صحة الـ IP في الخيارات المتقدمة)، وصحة بيانات الدخول، وتفعيل خدمة API أو REST في الراوتر."
                                 } else {
-                                    "• تأكد من صحة عنوان الدومين أو الـ IP واسم المستخدم وكلمة المرور وتوفر الاتصال بالشبكة أو الإنترنت."
+                                    "• تأكد من صحة رابط أو IP المنصة المخصصة واسم المستخدم وكلمة المرور وتوفر الاتصال بالشبكة."
                                 },
                                 style = MaterialTheme.typography.bodySmall,
                                 color = MaterialTheme.colorScheme.onErrorContainer.copy(alpha = 0.9f),
@@ -923,37 +914,6 @@ fun ConnectRouterScreen(
                             )
 
                             Spacer(modifier = Modifier.height(12.dp))
-
-                            // Optional WebFig / Web portal button when confirmed open while API port is disabled
-                            if (!fallbackWebPortalUrl.isNullOrBlank()) {
-                                Button(
-                                    onClick = {
-                                        viewModel.openWebPortal(
-                                            url = fallbackWebPortalUrl!!,
-                                            serverName = manualRouterName.ifBlank { activeIp },
-                                            username = username.trim(),
-                                            password = password
-                                        )
-                                    },
-                                    shape = RoundedCornerShape(10.dp),
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .height(48.dp)
-                                        .testTag("open_fallback_web_portal_btn")
-                                ) {
-                                    Icon(Icons.Default.Language, contentDescription = null, modifier = Modifier.size(18.dp))
-                                    Spacer(modifier = Modifier.width(6.dp))
-                                    Text(
-                                        text = if (isCustomPlatformMode) {
-                                            "فتح المنصة عبر المتصفح المدمج"
-                                        } else {
-                                            "فتح واجهة الراوتر (WebFig) كخيار بديل"
-                                        },
-                                        fontWeight = FontWeight.Bold
-                                    )
-                                }
-                                Spacer(modifier = Modifier.height(8.dp))
-                            }
 
                             OutlinedButton(
                                 onClick = {
@@ -1024,9 +984,9 @@ fun ConnectRouterScreen(
                                 )
                                 Text(
                                     text = if (!isCustomPlatformMode) {
-                                        "اتصال تلقائي بالميكروتك وجلب كل شيء للنظام"
+                                        "اتصال مباشر بالميكروتك وجلب كل البيانات وحفظها سحابياً"
                                     } else {
-                                        "الاتصال عبر IP مخصص، دومين، أو منصة خارجية"
+                                        "دخول مستقل عبر دومين أو IP المنصة المخصصة"
                                     },
                                     style = MaterialTheme.typography.bodySmall,
                                     color = MaterialTheme.colorScheme.onSurfaceVariant
@@ -1040,7 +1000,7 @@ fun ConnectRouterScreen(
                                         val clipText = clipboard?.primaryClip?.getItemAt(0)?.coerceToText(context)?.toString().orEmpty()
                                         if (clipText.isBlank() || !applySmartPaste(clipText, showFeedback = true)) {
                                             scope.launch {
-                                                snackbarHostState.showSnackbar("انسخ بيانات السيرفر أو الدومين أولاً ثم اضغط لصق ذكي")
+                                                snackbarHostState.showSnackbar("انسخ بيانات المنصة أو الدومين أولاً ثم اضغط لصق ذكي")
                                             }
                                         }
                                     },
@@ -1057,7 +1017,7 @@ fun ConnectRouterScreen(
                             }
                         }
 
-                        // Strictly Two Clear Connection Options (Zero Redundant IP-Direct Chip)
+                        // Strictly Two Isolated Connection Modes
                         Row(
                             modifier = Modifier.fillMaxWidth(),
                             horizontalArrangement = Arrangement.spacedBy(8.dp)
@@ -1098,7 +1058,7 @@ fun ConnectRouterScreen(
                                         modifier = Modifier.size(20.dp)
                                     )
                                     Text(
-                                        text = "اتصال تلقائي بالميكروتك",
+                                        text = "الميكروتك المباشر",
                                         style = MaterialTheme.typography.labelMedium,
                                         fontWeight = FontWeight.Bold,
                                         color = if (!isCustomPlatformMode) MaterialTheme.colorScheme.onPrimaryContainer else MaterialTheme.colorScheme.onSurface,
@@ -1106,7 +1066,7 @@ fun ConnectRouterScreen(
                                         overflow = TextOverflow.Ellipsis
                                     )
                                     Text(
-                                        text = "في النظام • بدون متصفح",
+                                        text = "في البرنامج + السحابة",
                                         style = MaterialTheme.typography.labelSmall,
                                         fontSize = 10.sp,
                                         color = MaterialTheme.colorScheme.onSurfaceVariant,
@@ -1148,7 +1108,7 @@ fun ConnectRouterScreen(
                                         modifier = Modifier.size(20.dp)
                                     )
                                     Text(
-                                        text = "دومين / منصة مخصصة",
+                                        text = "منصة مخصصة",
                                         style = MaterialTheme.typography.labelMedium,
                                         fontWeight = FontWeight.Bold,
                                         color = if (isCustomPlatformMode) MaterialTheme.colorScheme.onSecondaryContainer else MaterialTheme.colorScheme.onSurface,
@@ -1156,7 +1116,7 @@ fun ConnectRouterScreen(
                                         overflow = TextOverflow.Ellipsis
                                     )
                                     Text(
-                                        text = "عبر IP أو دومين أو وسيط",
+                                        text = "واجهة منصة مستقلة",
                                         style = MaterialTheme.typography.labelSmall,
                                         fontSize = 10.sp,
                                         color = MaterialTheme.colorScheme.onSurfaceVariant,
@@ -1166,9 +1126,9 @@ fun ConnectRouterScreen(
                             }
                         }
 
-                        // Auto Mode Helper Notice when no Wi-Fi router gateway is detected yet
+                        // Auto Mode Helper Notice when no Wi-Fi router gateway or custom IP is set yet
                         AnimatedVisibility(
-                            visible = !isCustomPlatformMode && autoDetectedIp.isBlank(),
+                            visible = !isCustomPlatformMode && resolvedAutoIp.isBlank(),
                             enter = fadeIn() + expandVertically(),
                             exit = fadeOut() + shrinkVertically()
                         ) {
@@ -1182,7 +1142,7 @@ fun ConnectRouterScreen(
                                     verticalArrangement = Arrangement.spacedBy(8.dp)
                                 ) {
                                     Text(
-                                        text = "لم يتم العثور على راوتر ميكروتك في الشبكة الحالية. تأكد من اتصالك بشبكة الواي فاي للراوتر أو اختر «دومين / منصة مخصصة».",
+                                        text = "لم يتم العثور على بوابة راوتر ميكروتك تلقائياً. تأكد من اتصالك بواي فاي الشبكة أو أدخل IP الراوتر في الخيارات المتقدمة.",
                                         style = MaterialTheme.typography.bodySmall,
                                         color = MaterialTheme.colorScheme.onSurfaceVariant
                                     )
@@ -1202,19 +1162,19 @@ fun ConnectRouterScreen(
                                             Text("فحص الشبكة", fontSize = 12.sp)
                                         }
                                         TextButton(
-                                            onClick = { isCustomPlatformMode = true },
+                                            onClick = { showAdvancedSettings = true },
                                             modifier = Modifier
                                                 .weight(1f)
                                                 .minimumInteractiveComponentSize()
                                         ) {
-                                            Text("دخول عبر IP / دومين", fontSize = 12.sp, fontWeight = FontWeight.Bold)
+                                            Text("إدخال IP الميكروتك", fontSize = 12.sp, fontWeight = FontWeight.Bold)
                                         }
                                     }
                                 }
                             }
                         }
 
-                        // Custom Server / Domain / Platform Host Input (Visible ONLY in Option 2)
+                        // Custom Platform Host Input (Visible ONLY in Standalone Custom Platform Mode)
                         AnimatedVisibility(
                             visible = isCustomPlatformMode,
                             enter = fadeIn() + expandVertically(),
@@ -1237,17 +1197,9 @@ fun ConnectRouterScreen(
                                                 manualPortText = p.toString()
                                             }
                                             parsed.inferredHttps?.let { manualUseHttps = it }
-                                            if (input.contains("http://", ignoreCase = true) ||
-                                                input.contains("https://", ignoreCase = true) ||
-                                                parsed.host.contains("apluswifi.com", ignoreCase = true)
-                                            ) {
-                                                if (parsed.explicitPort !in listOf(8728, 8729)) {
-                                                    preferWebPlatformBrowser = true
-                                                }
-                                            }
                                         }
                                     },
-                                    label = { Text("عنوان السيرفر أو المنصة (IP أو دومين أو رابط)") },
+                                    label = { Text("عنوان المنصة المخصصة (دومين أو رابط أو IP)") },
                                     placeholder = { Text("مثال: panel.apluswifi.com أو 192.168.1.50") },
                                     leadingIcon = {
                                         Icon(Icons.Default.Language, contentDescription = null, tint = RouterBlue)
@@ -1262,12 +1214,12 @@ fun ConnectRouterScreen(
                                                 .minimumInteractiveComponentSize()
                                                 .testTag("probe_custom_host_btn")
                                         ) {
-                                            Icon(Icons.Default.Search, contentDescription = "فحص السيرفر والمنافذ")
+                                            Icon(Icons.Default.Search, contentDescription = "فحص المنصة")
                                         }
                                     },
                                     supportingText = {
                                         Text(
-                                            text = "أدخل الدومين أو عنوان IP الخاص بالمنصة المشترك بها أو السيرفر المخصص",
+                                            text = "تُفتح وتُحفظ بيانات هذه المنصة بشكل مستقل تماماً عن راوتر الميكروتك المباشر",
                                             fontSize = 11.sp
                                         )
                                     },
@@ -1277,42 +1229,6 @@ fun ConnectRouterScreen(
                                     shape = RoundedCornerShape(12.dp),
                                     singleLine = true
                                 )
-
-                                // Option to open target directly as subscribed web platform browser
-                                Surface(
-                                    shape = RoundedCornerShape(12.dp),
-                                    color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.45f),
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .clickable { preferWebPlatformBrowser = !preferWebPlatformBrowser }
-                                ) {
-                                    Row(
-                                        modifier = Modifier
-                                            .fillMaxWidth()
-                                            .padding(horizontal = 12.dp, vertical = 8.dp),
-                                        horizontalArrangement = Arrangement.SpaceBetween,
-                                        verticalAlignment = Alignment.CenterVertically
-                                    ) {
-                                        Column(modifier = Modifier.weight(1f)) {
-                                            Text(
-                                                text = "فتح كمنصة / متصفح ويب مشترك بها",
-                                                style = MaterialTheme.typography.bodySmall,
-                                                fontWeight = FontWeight.Bold
-                                            )
-                                            Text(
-                                                text = "فعّله لجلب المنصة والمتصفح حتى عند إدخال IP أو دومين مخصص",
-                                                style = MaterialTheme.typography.labelSmall,
-                                                fontSize = 10.sp,
-                                                color = MaterialTheme.colorScheme.onSurfaceVariant
-                                            )
-                                        }
-                                        Switch(
-                                            checked = preferWebPlatformBrowser,
-                                            onCheckedChange = { preferWebPlatformBrowser = it },
-                                            modifier = Modifier.testTag("prefer_web_browser_switch")
-                                        )
-                                    }
-                                }
                             }
                         }
 
@@ -1527,18 +1443,14 @@ fun ConnectRouterScreen(
                                                     443 to "443 (HTTPS)",
                                                     80 to "80 (HTTP)",
                                                     8080 to "8080 (بديل)",
-                                                    8728 to "8728 (API)",
-                                                    8729 to "8729 (SSL)"
+                                                    8443 to "8443 (SSL)"
                                                 ).forEach { (port, label) ->
                                                     FilterChip(
                                                         selected = manualPort == port,
                                                         onClick = {
                                                             manualPort = port
                                                             manualPortText = port.toString()
-                                                            manualUseHttps = (port == 443 || port == 8729)
-                                                            if (port in listOf(8728, 8729)) {
-                                                                preferWebPlatformBrowser = false
-                                                            }
+                                                            manualUseHttps = (port == 443 || port == 8443)
                                                         },
                                                         label = { Text(label, fontSize = 11.sp) },
                                                         modifier = Modifier.height(48.dp)
@@ -1674,7 +1586,7 @@ fun ConnectRouterScreen(
                             }
                         }
 
-                        // Primary Login CTA Button
+                        // Primary Login CTA Button (Strictly isolated between Direct MikroTik and Standalone Custom Platform)
                         Button(
                             onClick = {
                                 if (!isCustomPlatformMode) {
@@ -1708,11 +1620,11 @@ fun ConnectRouterScreen(
                                         username = username.trim(),
                                         password = password,
                                         useHttps = resolvedHttps,
-                                        autoDetectProtocol = parsedTarget.explicitPort == null && !preferWebPlatformBrowser,
+                                        autoDetectProtocol = false,
                                         preferredPath = resolvedPath,
                                         isDemoMode = false,
                                         directApiOnly = false,
-                                        preferWebPortal = preferWebPlatformBrowser
+                                        preferWebPortal = true
                                     )
                                     viewModel.connectToRouter(config, saveToFavorites = rememberCredentials, context = context)
                                 }
@@ -1732,9 +1644,9 @@ fun ConnectRouterScreen(
                             Spacer(modifier = Modifier.width(8.dp))
                             Text(
                                 text = if (!isCustomPlatformMode) {
-                                    "اتصال تلقائي وجلب بيانات الميكروتك"
+                                    "اتصال مباشر بالميكروتك وحفظ البيانات"
                                 } else {
-                                    "اتصال بالسيرفر / المنصة الآن"
+                                    "دخول إلى المنصة المخصصة"
                                 },
                                 fontWeight = FontWeight.Bold,
                                 fontSize = 15.sp
@@ -1816,24 +1728,47 @@ fun ConnectRouterScreen(
                             )
                         }
 
-                        visibleSavedRouters.forEach { router ->
-                            var cacheSummary by remember(router.ipAddress) { mutableStateOf<RouterCacheSummary?>(null) }
-                            var portalCacheMeta by remember(router.ipAddress) { mutableStateOf<CachedPortalMeta?>(null) }
-                            LaunchedEffect(router.ipAddress, router.inventorySyncedAt) {
-                                cacheSummary = RouterCacheManager.getCacheSummary(context, router.ipAddress)
-                                portalCacheMeta = WebPortalCacheManager.loadMeta(
-                                    context,
-                                    router.platformBaseUrl.ifBlank { router.ipAddress }
-                                )
+                        val directSavedList = remember(visibleSavedRouters) {
+                            visibleSavedRouters.filter { router ->
+                                !(router.isPlatformMode ||
+                                    router.connectionKind in listOf("API_VIA_PLATFORM", "SESSION_EXTRACTED", "WEB_PORTAL") ||
+                                    router.platformBaseUrl.isNotBlank() ||
+                                    router.ipAddress.contains("apluswifi.com", ignoreCase = true))
                             }
-                            val isPlatformSaved = router.isPlatformMode ||
-                                router.connectionKind in listOf("API_VIA_PLATFORM", "SESSION_EXTRACTED", "WEB_PORTAL") ||
-                                router.platformBaseUrl.isNotBlank() ||
-                                router.ipAddress.contains("apluswifi.com", ignoreCase = true) ||
-                                (portalCacheMeta != null && cacheSummary == null && !portalCacheMeta!!.isMikroTikWebFig)
-                            val isSyncedReady = cacheSummary != null ||
-                                router.inventorySyncedAt > 0L ||
-                                (portalCacheMeta?.hasValidArchive == true)
+                        }
+                        val platformSavedList = remember(visibleSavedRouters) {
+                            visibleSavedRouters.filter { router ->
+                                router.isPlatformMode ||
+                                    router.connectionKind in listOf("API_VIA_PLATFORM", "SESSION_EXTRACTED", "WEB_PORTAL") ||
+                                    router.platformBaseUrl.isNotBlank() ||
+                                    router.ipAddress.contains("apluswifi.com", ignoreCase = true)
+                            }
+                        }
+
+                        val renderSavedRow: @Composable (com.example.data.local.SavedRouterEntity, Boolean) -> Unit = { router, isPlatformSaved ->
+                            var cacheSummary by remember(router.id, router.ipAddress, isPlatformSaved) {
+                                mutableStateOf<RouterCacheSummary?>(null)
+                            }
+                            var portalCacheMeta by remember(router.id, router.ipAddress, router.platformBaseUrl, isPlatformSaved) {
+                                mutableStateOf<CachedPortalMeta?>(null)
+                            }
+                            LaunchedEffect(router.id, router.ipAddress, router.platformBaseUrl, router.inventorySyncedAt, isPlatformSaved) {
+                                if (isPlatformSaved) {
+                                    cacheSummary = null
+                                    portalCacheMeta = WebPortalCacheManager.loadMeta(
+                                        context,
+                                        router.platformBaseUrl.ifBlank { router.ipAddress }
+                                    )
+                                } else {
+                                    portalCacheMeta = null
+                                    cacheSummary = RouterCacheManager.getCacheSummary(context, router.ipAddress)
+                                }
+                            }
+                            val isSyncedReady = if (isPlatformSaved) {
+                                portalCacheMeta?.hasValidArchive == true || router.inventorySyncedAt > 0L
+                            } else {
+                                cacheSummary != null || router.inventorySyncedAt > 0L
+                            }
 
                             Surface(
                                 shape = RoundedCornerShape(14.dp),
@@ -1846,7 +1781,8 @@ fun ConnectRouterScreen(
                                         .fillMaxWidth()
                                         .clickable {
                                             username = router.username
-                                            if (router.password.isNotBlank()) password = router.password
+                                            val plainPass = com.example.data.local.LocalSecretCipher.decryptLocal(router.password)
+                                            if (plainPass.isNotBlank()) password = plainPass
                                             val isDefaultPlaceholderName = router.name.equals("راوتر ${router.ipAddress}", ignoreCase = true) ||
                                                 router.name.startsWith("راوتر MikroTik")
                                             if (!isDefaultPlaceholderName) {
@@ -1854,25 +1790,20 @@ fun ConnectRouterScreen(
                                             }
                                             if (isPlatformSaved) {
                                                 isCustomPlatformMode = true
-                                                preferWebPlatformBrowser = router.connectionKind == "WEB_PORTAL" ||
-                                                    (router.connectionKind == "SESSION_EXTRACTED" && cacheSummary == null)
                                                 manualIp = router.platformBaseUrl.ifBlank { router.ipAddress }
-                                                manualPort = router.port
-                                                manualPortText = router.port.toString()
+                                                manualPort = if (router.port > 0) router.port else 443
+                                                manualPortText = manualPort.toString()
                                                 manualUseHttps = router.useHttps
-                                            } else if (autoDetectedIp.isNotBlank() && router.ipAddress.equals(autoDetectedIp, ignoreCase = true)) {
+                                            } else {
+                                                // Keep strictly in Direct MikroTik mode regardless of IP differences
                                                 isCustomPlatformMode = false
-                                                preferWebPlatformBrowser = false
+                                                autoIpOverride = if (autoDetectedIp.isNotBlank() && router.ipAddress.equals(autoDetectedIp, ignoreCase = true)) {
+                                                    ""
+                                                } else {
+                                                    router.ipAddress
+                                                }
                                                 autoCustomPortText = if (router.port != 8728 && router.port > 0) router.port.toString() else ""
                                                 autoCustomUseHttps = router.useHttps
-                                            } else {
-                                                isCustomPlatformMode = true
-                                                preferWebPlatformBrowser = false
-                                                manualIp = router.ipAddress
-                                                val normalizedPort = if (router.port in listOf(80, 443, 8080)) 8728 else router.port
-                                                manualPort = normalizedPort
-                                                manualPortText = normalizedPort.toString()
-                                                manualUseHttps = (normalizedPort == 8729)
                                             }
                                             Toast.makeText(context, "تم تحديد بيانات ${router.name}", Toast.LENGTH_SHORT).show()
                                         }
@@ -1893,13 +1824,16 @@ fun ConnectRouterScreen(
                                                 modifier = Modifier
                                                     .size(38.dp)
                                                     .clip(CircleShape)
-                                                    .background(RouterBlue.copy(alpha = 0.12f)),
+                                                    .background(
+                                                        if (isPlatformSaved) RouterBlue.copy(alpha = 0.14f)
+                                                        else StatusActiveGreen.copy(alpha = 0.14f)
+                                                    ),
                                                 contentAlignment = Alignment.Center
                                             ) {
                                                 Icon(
                                                     imageVector = if (isPlatformSaved) Icons.Default.Language else Icons.Default.Router,
                                                     contentDescription = null,
-                                                    tint = RouterBlue,
+                                                    tint = if (isPlatformSaved) RouterBlue else StatusActiveGreen,
                                                     modifier = Modifier.size(20.dp)
                                                 )
                                             }
@@ -1928,8 +1862,10 @@ fun ConnectRouterScreen(
                                         ) {
                                             Button(
                                                 onClick = {
+                                                    val plainPass = com.example.data.local.LocalSecretCipher.decryptLocal(router.password)
                                                     username = router.username
-                                                    if (router.password.isNotBlank()) password = router.password
+                                                    if (plainPass.isNotBlank()) password = plainPass
+                                                    isCustomPlatformMode = isPlatformSaved
                                                     val targetPort = if (router.port > 0) router.port else if (isPlatformSaved) 443 else 8728
                                                     val config = RouterConnectionConfig(
                                                         id = router.id,
@@ -1937,12 +1873,13 @@ fun ConnectRouterScreen(
                                                         ipAddress = router.ipAddress,
                                                         port = targetPort,
                                                         username = router.username,
-                                                        password = router.password,
+                                                        password = plainPass,
                                                         useHttps = router.useHttps,
-                                                        autoDetectProtocol = true,
+                                                        autoDetectProtocol = !isPlatformSaved,
+                                                        preferredPath = if (isPlatformSaved) router.platformBaseUrl.takeIf { it.isNotBlank() } else null,
                                                         isDemoMode = false,
-                                                        directApiOnly = !isPlatformSaved && router.connectionKind != "API_VIA_PLATFORM",
-                                                        preferWebPortal = router.connectionKind == "WEB_PORTAL"
+                                                        directApiOnly = !isPlatformSaved,
+                                                        preferWebPortal = isPlatformSaved
                                                     )
                                                     viewModel.connectToRouter(config, saveToFavorites = true, context = context)
                                                 },
@@ -2023,14 +1960,16 @@ fun ConnectRouterScreen(
                                                 )
                                                 Text(
                                                     text = when {
-                                                        cacheSummary != null ->
-                                                            "متزامن محلياً وسحابياً • ${cacheSummary?.cardsCount} كرت • ${cacheSummary?.profilesCount} باقة"
-                                                        isSyncedReady ->
-                                                            "متزامن محلياً وسحابياً • جاهز للاتصال والعمل أوفلاين"
+                                                        !isPlatformSaved && cacheSummary != null ->
+                                                            "ميكروتك مباشر • ${cacheSummary?.cardsCount} كرت • ${cacheSummary?.profilesCount} باقة"
+                                                        !isPlatformSaved && isSyncedReady ->
+                                                            "ميكروتك مباشر • متزامن محلياً وسحابياً"
+                                                        isPlatformSaved && portalCacheMeta?.hasValidArchive == true ->
+                                                            "منصة مستقلة • محفوظة أوفلاين ومتزامنة سحابياً"
                                                         isPlatformSaved ->
-                                                            "منصة محفوظة • متزامن مع السحابة"
+                                                            "منصة مخصصة مستقلة • متزامنة سحابياً"
                                                         else ->
-                                                            "شبكة محفوظة • متزامن مع السحابة"
+                                                            "ميكروتك مباشر • متزامن سحابياً"
                                                     },
                                                     fontSize = 10.sp,
                                                     fontWeight = FontWeight.SemiBold,
@@ -2039,10 +1978,13 @@ fun ConnectRouterScreen(
                                                     overflow = TextOverflow.Ellipsis
                                                 )
                                             }
-                                            val syncedTimeLabel = cacheSummary?.formattedTime?.takeIf { it.isNotBlank() }
-                                                ?: portalCacheMeta?.lastSavedTime?.takeIf { it > 0L }?.let {
+                                            val syncedTimeLabel = if (isPlatformSaved) {
+                                                portalCacheMeta?.lastSavedTime?.takeIf { it > 0L }?.let {
                                                     WebPortalCacheManager.formatSavedTimeAr(it)
                                                 }
+                                            } else {
+                                                cacheSummary?.formattedTime?.takeIf { it.isNotBlank() }
+                                            }
                                             if (!syncedTimeLabel.isNullOrBlank()) {
                                                 Text(
                                                     text = syncedTimeLabel,
@@ -2053,6 +1995,31 @@ fun ConnectRouterScreen(
                                         }
                                     }
                                 }
+                            }
+                        }
+
+                        if (directSavedList.isNotEmpty()) {
+                            Text(
+                                text = "راوترات الميكروتك المباشرة (${directSavedList.size})",
+                                style = MaterialTheme.typography.labelMedium,
+                                fontWeight = FontWeight.Bold,
+                                color = StatusActiveGreen
+                            )
+                            directSavedList.forEach { router ->
+                                renderSavedRow(router, false)
+                            }
+                        }
+
+                        if (platformSavedList.isNotEmpty()) {
+                            Text(
+                                text = "المنصات المخصصة المستقلة (${platformSavedList.size})",
+                                style = MaterialTheme.typography.labelMedium,
+                                fontWeight = FontWeight.Bold,
+                                color = RouterBlue,
+                                modifier = Modifier.padding(top = if (directSavedList.isNotEmpty()) 4.dp else 0.dp)
+                            )
+                            platformSavedList.forEach { router ->
+                                renderSavedRow(router, true)
                             }
                         }
                         }

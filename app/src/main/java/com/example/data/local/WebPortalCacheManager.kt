@@ -2,6 +2,7 @@ package com.example.data.local
 
 import android.content.Context
 import android.net.Uri
+import android.util.Log
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.File
@@ -43,6 +44,7 @@ data class PlatformBridgeSavedConfig(
 
 object WebPortalCacheManager {
 
+    private const val TAG = "WebPortalCacheManager"
     private const val DIR_NAME = "portal_cache"
     private const val META_FILE = "meta.json"
     private const val ARCHIVE_FILE = "archive_latest.mht"
@@ -100,7 +102,9 @@ object WebPortalCacheManager {
                 if (target.exists()) target.delete()
                 tmp.renameTo(target)
             }
-        } catch (_: Exception) {}
+        } catch (e: Exception) {
+            Log.w(TAG, "saveMeta failed for ${meta.host}: ${e.message}")
+        }
     }
 
     @Synchronized
@@ -160,7 +164,8 @@ object WebPortalCacheManager {
             val file = File(dir, META_FILE)
             if (!file.exists()) return null
             parseMeta(file)
-        } catch (_: Exception) {
+        } catch (e: Exception) {
+            Log.w(TAG, "loadMeta failed for $hostOrUrl: ${e.message}")
             null
         }
     }
@@ -173,7 +178,9 @@ object WebPortalCacheManager {
             if (dir.exists()) {
                 dir.deleteRecursively()
             }
-        } catch (_: Exception) {}
+        } catch (e: Exception) {
+            Log.w(TAG, "clearMeta failed for $hostOrUrl: ${e.message}")
+        }
     }
 
     @Synchronized
@@ -189,12 +196,12 @@ object WebPortalCacheManager {
                 put("routerHost", resolvedRouterHost)
                 put("apiPort", config.apiPort)
                 put("username", config.username)
-                put("password", config.password)
+                put("password", LocalSecretCipher.encryptLocal(config.password))
                 put("useHttps", config.useHttps)
                 put("updatedAt", config.updatedAt)
                 put("endpointsJson", config.endpointsJson)
-                put("authTokensJson", config.authTokensJson)
-                put("cookieHeader", config.cookieHeader)
+                put("authTokensJson", LocalSecretCipher.encryptLocal(config.authTokensJson))
+                put("cookieHeader", LocalSecretCipher.encryptLocal(config.cookieHeader))
                 put("connectionKind", config.connectionKind)
             }
             tmp.writeText(json.toString())
@@ -202,7 +209,9 @@ object WebPortalCacheManager {
                 if (target.exists()) target.delete()
                 tmp.renameTo(target)
             }
-        } catch (_: Exception) {}
+        } catch (e: Exception) {
+            Log.w(TAG, "saveBridgeConfig failed for ${config.platformHost}: ${e.message}")
+        }
     }
 
     @Synchronized
@@ -220,15 +229,16 @@ object WebPortalCacheManager {
                 routerHost = routerHost,
                 apiPort = json.optInt("apiPort", 8728).takeIf { it in 1..65535 } ?: 8728,
                 username = json.optString("username"),
-                password = json.optString("password"),
+                password = LocalSecretCipher.decryptLocal(json.optString("password")),
                 useHttps = json.optBoolean("useHttps", false),
                 updatedAt = json.optLong("updatedAt", 0L),
                 endpointsJson = json.optString("endpointsJson"),
-                authTokensJson = json.optString("authTokensJson"),
-                cookieHeader = json.optString("cookieHeader"),
+                authTokensJson = LocalSecretCipher.decryptLocal(json.optString("authTokensJson")),
+                cookieHeader = LocalSecretCipher.decryptLocal(json.optString("cookieHeader")),
                 connectionKind = json.optString("connectionKind").ifBlank { "AUTO_MIKROTIK" }
             )
-        } catch (_: Exception) {
+        } catch (e: Exception) {
+            Log.w(TAG, "loadBridgeConfig failed for $hostOrUrl: ${e.message}")
             null
         }
     }
@@ -243,7 +253,8 @@ object WebPortalCacheManager {
                 val metaFile = File(dir, META_FILE)
                 if (metaFile.exists()) parseMeta(metaFile) else null
             }.maxByOrNull { it.lastSavedTime }
-        } catch (_: Exception) {
+        } catch (e: Exception) {
+            Log.w(TAG, "getLatestCachedPortal failed: ${e.message}")
             null
         }
     }

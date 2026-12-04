@@ -930,3 +930,437 @@ test("Workspace invites, claim parity, parent license gate, cashbox settlements,
   );
 });
 
+test("Encrypted saved_routers password (>200 chars), batch_history cardsJson/routerIp, and router_inventories chunks", async () => {
+  const unauthDb = testEnv.unauthenticatedContext().firestore();
+  const aliceDb = testEnv.authenticatedContext(ALICE_UID).firestore();
+  const bobDb = testEnv.authenticatedContext(BOB_UID).firestore();
+  const created = new Date(Date.now() - 10000);
+  const updated = new Date(Date.now() - 1000);
+  const encryptedCloudPassword = "ENC_C1:" + "A".repeat(260);
+
+  // Encrypted cloud password up to 380 chars succeeds on saved_routers
+  const routerRef = aliceDb.collection("users").doc(ALICE_UID).collection("saved_routers").doc("p_panel_aplus_net");
+  await assertSucceeds(
+    routerRef.set({
+      userId: ALICE_UID,
+      localId: 5,
+      name: "منصة مشفرة",
+      ipAddress: "panel.aplus.net",
+      port: 443,
+      username: "admin",
+      password: encryptedCloudPassword,
+      useHttps: true,
+      lastConnectedTime: 1700000010000,
+      connectionKind: "WEB_PORTAL",
+      platformBaseUrl: "https://panel.aplus.net",
+      platformEndpointsJson: "{}",
+      platformMode: true,
+      inventorySyncedAt: 1700000010000,
+      createdAt: created,
+      updatedAt: created,
+    })
+  );
+
+  // Over-limit password (>400 chars) rejected
+  await assertFails(
+    aliceDb.collection("users").doc(ALICE_UID).collection("saved_routers").doc("r_too_long").set({
+      userId: ALICE_UID,
+      localId: 6,
+      name: "Too Long Pass",
+      ipAddress: "10.0.0.2",
+      port: 8728,
+      username: "admin",
+      password: "B".repeat(405),
+      useHttps: false,
+      lastConnectedTime: 1000,
+      createdAt: created,
+      updatedAt: created,
+    })
+  );
+
+  // batch_history with compressed cardsJson & routerIp
+  const batchRef = aliceDb.collection("users").doc(ALICE_UID).collection("batch_history").doc("batch_full_1");
+  await assertSucceeds(
+    batchRef.set({
+      userId: ALICE_UID,
+      batchId: "batch_full_1",
+      name: "دفعة كاملة",
+      profileName: "1GB",
+      cardCount: 50,
+      price: "100",
+      cardsJson: "GZ1:H4sIAAAAAAAA/6tWKkktLgkAAA==",
+      routerIp: "192.168.88.1",
+      localCreatedAt: 1700000000000,
+      createdAt: created,
+      updatedAt: created,
+    })
+  );
+  await assertSucceeds(
+    batchRef.update({
+      batchId: "batch_full_1",
+      name: "دفعة كاملة محدثة",
+      profileName: "1GB",
+      cardCount: 50,
+      price: "100",
+      cardsJson: "[{\"name\":\"c1\"}]",
+      routerIp: "192.168.88.1",
+      localCreatedAt: 1700000000000,
+      updatedAt: updated,
+    })
+  );
+
+  // router_inventories with chunkCount and chunks/chunk_1 subcollection
+  const invRef = aliceDb.collection("users").doc(ALICE_UID).collection("router_inventories").doc("inv_192_168_88_1");
+  await assertSucceeds(
+    invRef.set({
+      userId: ALICE_UID,
+      routerKey: "inv_192_168_88_1",
+      routerIp: "192.168.88.1",
+      routerName: "Main MikroTik",
+      connectionKind: "AUTO_MIKROTIK",
+      platformBaseUrl: "",
+      platformEndpointsJson: "",
+      cardsCount: 3000,
+      profilesCount: 5,
+      nodesCount: 2,
+      chunkCount: 2,
+      cardsJson: "GZ1:chunk0",
+      profilesJson: "[]",
+      nodesJson: "[]",
+      serversJson: "[]",
+      resourceJson: "{}",
+      snapshotTimestamp: 1700000010000,
+      createdAt: created,
+      updatedAt: created,
+    })
+  );
+
+  const chunkRef = invRef.collection("chunks").doc("chunk_1");
+  await assertSucceeds(
+    chunkRef.set({
+      userId: ALICE_UID,
+      routerKey: "inv_192_168_88_1",
+      chunkIndex: 1,
+      chunkCount: 2,
+      cardsJson: "GZ1:chunk1",
+      createdAt: created,
+      updatedAt: created,
+    })
+  );
+  await assertSucceeds(invRef.collection("chunks").get());
+  await assertSucceeds(
+    chunkRef.update({
+      routerKey: "inv_192_168_88_1",
+      chunkIndex: 1,
+      chunkCount: 2,
+      cardsJson: "GZ1:chunk1_v2",
+      updatedAt: updated,
+    })
+  );
+
+  // Out-of-bounds chunkIndex (>50), unauth, and Bob cross-user access rejected
+  await assertFails(
+    invRef.collection("chunks").doc("chunk_99").set({
+      userId: ALICE_UID,
+      routerKey: "inv_192_168_88_1",
+      chunkIndex: 99,
+      chunkCount: 100,
+      cardsJson: "[]",
+      createdAt: created,
+      updatedAt: created,
+    })
+  );
+  await assertFails(unauthDb.collection("users").doc(ALICE_UID).collection("router_inventories").doc("inv_192_168_88_1").collection("chunks").get());
+  await assertFails(bobDb.collection("users").doc(ALICE_UID).collection("router_inventories").doc("inv_192_168_88_1").collection("chunks").get());
+  await assertFails(bobDb.collection("users").doc(ALICE_UID).collection("router_inventories").doc("inv_192_168_88_1").collection("chunks").doc("chunk_1").get());
+});
+
+test("Workspace shared_inventories chunks: owner write, authorized member read, stranger & revoked denial", async () => {
+  const ownerDb = testEnv.authenticatedContext(ALICE_UID, {
+    email: "alice@example.com",
+    email_verified: true,
+  }).firestore();
+  const staffDb = testEnv.authenticatedContext(BOB_UID, {
+    email: "staff@example.com",
+    email_verified: true,
+  }).firestore();
+  const strangerDb = testEnv.authenticatedContext("charlie_999", {
+    email: "stranger@example.com",
+    email_verified: true,
+  }).firestore();
+
+  const past = new Date(Date.now() - 10000);
+  const futureExpiry = new Date(Date.now() + 30 * 24 * 60 * 60 * 1000);
+
+  await testEnv.withSecurityRulesDisabled(async (ctx) => {
+    const db = ctx.firestore();
+    await db.collection("subscriptions").doc(ALICE_UID).set({
+      userId: ALICE_UID,
+      email: "alice@example.com",
+      displayName: "Alice",
+      licenseStatus: "ACTIVE",
+      trialStartedAt: past,
+      trialDays: 3,
+      subscriptionStartedAt: past,
+      subscriptionExpiresAt: futureExpiry,
+      approvedPlanDays: 30,
+      approvedPlanLabel: "شهر",
+      requestStatus: "APPROVED",
+      requestedPlanKey: "MONTH_1",
+      requestedDays: 30,
+      requestedPlanLabel: "شهر",
+      contactPhone: "",
+      requestNote: "",
+      adminNote: "",
+      approvedByEmail: "azamfahd25@gmail.com",
+      createdAt: past,
+      updatedAt: past,
+    });
+    await db.collection("workspaces").doc(ALICE_UID).collection("members").doc(BOB_UID).set({
+      ownerUid: ALICE_UID,
+      memberUid: BOB_UID,
+      inviteId: "inv_1",
+      memberEmail: "staff@example.com",
+      memberDisplayName: "Bob",
+      workspaceName: "Net",
+      roleTemplate: "DISTRIBUTOR",
+      permissions: ["VIEW_CARDS"],
+      allowedRouterKeys: ["*"],
+      creditLimit: 100,
+      creditLimitEnforced: false,
+      discountPercent: 0,
+      totalAssignedAmount: 0,
+      totalSoldAmount: 0,
+      totalSettledAmount: 0,
+      assignedCardsCount: 0,
+      soldCardsCount: 0,
+      status: "ACTIVE",
+      parentLicenseStatus: "ACTIVE",
+      parentExpiresAtMs: futureExpiry.getTime(),
+      createdAt: past,
+      updatedAt: past,
+    });
+  });
+
+  const sharedInvRef = ownerDb.collection("workspaces").doc(ALICE_UID).collection("shared_inventories").doc("r_192_168_88_1");
+  await assertSucceeds(
+    sharedInvRef.set({
+      ownerUid: ALICE_UID,
+      routerKey: "192.168.88.1",
+      routerIp: "192.168.88.1",
+      routerName: "Main",
+      connectionKind: "AUTO_MIKROTIK",
+      platformBaseUrl: "",
+      platformEndpointsJson: "",
+      cardsCount: 3000,
+      profilesCount: 1,
+      nodesCount: 0,
+      chunkCount: 2,
+      cardsJson: "GZ1:chunk0",
+      profilesJson: "[]",
+      nodesJson: "[]",
+      serversJson: "[]",
+      resourceJson: "{}",
+      allowedMemberUids: [ALICE_UID, BOB_UID],
+      snapshotTimestamp: 1700000010000,
+      createdAt: past,
+      updatedAt: past,
+    })
+  );
+  await assertSucceeds(
+    sharedInvRef.collection("chunks").doc("chunk_1").set({
+      userId: ALICE_UID,
+      routerKey: "192.168.88.1",
+      chunkIndex: 1,
+      chunkCount: 2,
+      cardsJson: "GZ1:chunk1",
+      createdAt: past,
+      updatedAt: past,
+    })
+  );
+
+  // Authorized member can read/list chunks, cannot write/delete chunks
+  await assertSucceeds(staffDb.collection("workspaces").doc(ALICE_UID).collection("shared_inventories").doc("r_192_168_88_1").collection("chunks").get());
+  await assertSucceeds(staffDb.collection("workspaces").doc(ALICE_UID).collection("shared_inventories").doc("r_192_168_88_1").collection("chunks").doc("chunk_1").get());
+  await assertFails(
+    staffDb.collection("workspaces").doc(ALICE_UID).collection("shared_inventories").doc("r_192_168_88_1").collection("chunks").doc("chunk_1").delete()
+  );
+
+  // Stranger cannot read chunks
+  await assertFails(strangerDb.collection("workspaces").doc(ALICE_UID).collection("shared_inventories").doc("r_192_168_88_1").collection("chunks").get());
+  await assertFails(strangerDb.collection("workspaces").doc(ALICE_UID).collection("shared_inventories").doc("r_192_168_88_1").collection("chunks").doc("chunk_1").get());
+});
+
+test("Session archive, user login history, router error logs, system event logs, and router tasks rules", async () => {
+  const unauthDb = testEnv.unauthenticatedContext().firestore();
+  const aliceDb = testEnv.authenticatedContext(ALICE_UID).firestore();
+  const bobDb = testEnv.authenticatedContext(BOB_UID).firestore();
+  const created = new Date(Date.now() - 10000);
+  const updated = new Date(Date.now() - 1000);
+
+  // 1) session_archive
+  const sessRef = aliceDb.collection("users").doc(ALICE_UID).collection("session_archive").doc("sess_s1");
+  await assertSucceeds(
+    sessRef.set({
+      userId: ALICE_UID,
+      sessionId: "s1",
+      username: "user100",
+      ipAddress: "10.0.0.5",
+      macAddress: "AA:BB:CC:DD:EE:FF",
+      online: true,
+      loginTime: "10:00",
+      logoutTime: "",
+      duration: "10m",
+      bytesIn: 1024,
+      bytesOut: 4096,
+      totalBytes: 5120,
+      terminateReason: "",
+      profile: "1GB",
+      price: "100",
+      nodeName: "Node1",
+      deviceModel: "Galaxy",
+      deviceBrand: "Samsung",
+      deviceCategory: "Phone",
+      packageLimitBytes: 1073741824,
+      quotaExhausted: false,
+      localTimestamp: 1700000000000,
+      createdAt: created,
+      updatedAt: created,
+    })
+  );
+  await assertSucceeds(
+    sessRef.update({
+      online: false,
+      logoutTime: "10:30",
+      updatedAt: updated,
+    })
+  );
+  await assertFails(sessRef.update({ createdAt: updated, updatedAt: updated }));
+  await assertFails(bobDb.collection("users").doc(ALICE_UID).collection("session_archive").get());
+  await assertFails(unauthDb.collection("users").doc(ALICE_UID).collection("session_archive").get());
+
+  // 2) user_login_history
+  const lhRef = aliceDb.collection("users").doc(ALICE_UID).collection("user_login_history").doc("lh_1700000000000_user100");
+  await assertSucceeds(
+    lhRef.set({
+      userId: ALICE_UID,
+      historyKey: "lh_1700000000000_user100",
+      username: "user100",
+      loginTime: "10:00",
+      logoutTime: "10:30",
+      duration: "30m",
+      bytesIn: 1000,
+      bytesOut: 2000,
+      totalBytes: 3000,
+      ipAddress: "10.0.0.5",
+      macAddress: "AA:BB:CC:DD:EE:FF",
+      deviceModel: "Pixel",
+      deviceBrand: "Google",
+      deviceCategory: "Phone",
+      nodeName: "Node1",
+      profile: "1GB",
+      price: "100",
+      terminateReason: "session timeout",
+      packageLimitBytes: 1073741824,
+      localTimestamp: 1700000000000,
+      createdAt: created,
+      updatedAt: created,
+    })
+  );
+  await assertFails(bobDb.collection("users").doc(ALICE_UID).collection("user_login_history").doc("lh_1700000000000_user100").get());
+
+  // 3) router_error_logs
+  const errRef = aliceDb.collection("users").doc(ALICE_UID).collection("router_error_logs").doc("err_1700000000000_SYNC");
+  await assertSucceeds(
+    errRef.set({
+      userId: ALICE_UID,
+      errorKey: "err_1700000000000_SYNC",
+      localTimestamp: 1700000000000,
+      operation: "SYNC",
+      errorMessage: "Socket timeout",
+      details: "192.168.88.1:8728",
+      createdAt: created,
+      updatedAt: created,
+    })
+  );
+  await assertFails(unauthDb.collection("users").doc(ALICE_UID).collection("router_error_logs").get());
+
+  // 4) system_event_logs
+  const evtRef = aliceDb.collection("users").doc(ALICE_UID).collection("system_event_logs").doc("evt_1700000000000_PRINT_1001");
+  await assertSucceeds(
+    evtRef.set({
+      userId: ALICE_UID,
+      eventKey: "evt_1700000000000_PRINT_1001",
+      localTimestamp: 1700000000000,
+      actionType: "طباعة كرت",
+      targetType: "CARD",
+      targetName: "1001",
+      description: "طباعة الكرت 1001",
+      operatorUsername: "admin",
+      routerIp: "192.168.88.1",
+      status: "SUCCESS",
+      details: "",
+      createdAt: created,
+      updatedAt: created,
+    })
+  );
+  await assertFails(bobDb.collection("users").doc(ALICE_UID).collection("system_event_logs").get());
+
+  // 5) router_tasks + enum & ghost-id guard
+  const taskRef = aliceDb.collection("users").doc(ALICE_UID).collection("router_tasks").doc("tsk_1700000000000_EDIT_1001");
+  await assertSucceeds(
+    taskRef.set({
+      userId: ALICE_UID,
+      taskKey: "tsk_1700000000000_EDIT_1001",
+      taskType: "EDIT_CARD",
+      cardId: "*1",
+      cardName: "1001",
+      payloadJson: "{\"disabled\":true}",
+      localCreatedAt: 1700000000000,
+      retryCount: 0,
+      maxRetries: 8,
+      nextAttemptTimestamp: 1700000000000,
+      status: "PENDING",
+      lastError: "",
+      routerIp: "192.168.88.1",
+      targetMode: "API",
+      actorUid: ALICE_UID,
+      actorName: "Alice",
+      createdAt: created,
+      updatedAt: created,
+    })
+  );
+  await assertSucceeds(
+    taskRef.update({
+      retryCount: 1,
+      status: "COMPLETED",
+      updatedAt: updated,
+    })
+  );
+  await assertFails(
+    aliceDb.collection("users").doc(ALICE_UID).collection("router_tasks").doc("tsk_bad_status").set({
+      id: "tsk_bad_status",
+      userId: ALICE_UID,
+      taskKey: "tsk_bad_status",
+      taskType: "EDIT_CARD",
+      cardId: "*1",
+      cardName: "1001",
+      payloadJson: "{}",
+      localCreatedAt: 1700000000000,
+      retryCount: 0,
+      maxRetries: 8,
+      nextAttemptTimestamp: 1700000000000,
+      status: "HACKED",
+      lastError: "",
+      routerIp: "192.168.88.1",
+      targetMode: "API",
+      actorUid: ALICE_UID,
+      actorName: "Alice",
+      createdAt: created,
+      updatedAt: created,
+    })
+  );
+  await assertFails(bobDb.collection("users").doc(ALICE_UID).collection("router_tasks").get());
+});
+
+

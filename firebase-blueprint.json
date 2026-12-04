@@ -53,6 +53,7 @@
         "cardsCount": { "type": "integer" },
         "profilesCount": { "type": "integer" },
         "nodesCount": { "type": "integer" },
+        "chunkCount": { "type": "integer" },
         "cardsJson": { "type": "string" },
         "profilesJson": { "type": "string" },
         "nodesJson": { "type": "string" },
@@ -69,6 +70,21 @@
         "cardsJson", "profilesJson", "nodesJson", "serversJson", "resourceJson",
         "snapshotTimestamp", "createdAt", "updatedAt"
       ]
+    },
+    "CloudInventoryChunk": {
+      "title": "CloudInventoryChunk",
+      "description": "Overflow card payload chunk for large router inventories stored under .../chunks/chunk_{i}.",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string" },
+        "routerKey": { "type": "string" },
+        "chunkIndex": { "type": "integer" },
+        "chunkCount": { "type": "integer" },
+        "cardsJson": { "type": "string" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["userId", "routerKey", "chunkIndex", "chunkCount", "cardsJson", "createdAt", "updatedAt"]
     },
     "CloudPosAgent": {
       "title": "CloudPosAgent",
@@ -144,7 +160,7 @@
     },
     "CloudBatchHistory": {
       "title": "CloudBatchHistory",
-      "description": "Generated voucher batch metadata.",
+      "description": "Generated voucher batch metadata and compressed card list.",
       "type": "object",
       "properties": {
         "userId": { "type": "string" },
@@ -153,11 +169,156 @@
         "profileName": { "type": "string" },
         "cardCount": { "type": "integer" },
         "price": { "type": "string" },
+        "cardsJson": { "type": "string" },
+        "routerIp": { "type": "string" },
         "localCreatedAt": { "type": "integer" },
         "createdAt": { "type": "string", "format": "date-time" },
         "updatedAt": { "type": "string", "format": "date-time" }
       },
       "required": ["userId", "batchId", "name", "profileName", "cardCount", "price", "localCreatedAt", "createdAt", "updatedAt"]
+    },
+    "CloudSessionArchive": {
+      "title": "CloudSessionArchive",
+      "description": "Archived active/completed user hotspot session.",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string" },
+        "sessionId": { "type": "string" },
+        "username": { "type": "string" },
+        "ipAddress": { "type": "string" },
+        "macAddress": { "type": "string" },
+        "online": { "type": "boolean" },
+        "loginTime": { "type": "string" },
+        "logoutTime": { "type": "string" },
+        "duration": { "type": "string" },
+        "bytesIn": { "type": "integer" },
+        "bytesOut": { "type": "integer" },
+        "totalBytes": { "type": "integer" },
+        "terminateReason": { "type": "string" },
+        "profile": { "type": "string" },
+        "price": { "type": "string" },
+        "nodeName": { "type": "string" },
+        "deviceModel": { "type": "string" },
+        "deviceBrand": { "type": "string" },
+        "deviceCategory": { "type": "string" },
+        "packageLimitBytes": { "type": "integer" },
+        "quotaExhausted": { "type": "boolean" },
+        "localTimestamp": { "type": "integer" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "userId", "sessionId", "username", "ipAddress", "macAddress", "online",
+        "loginTime", "logoutTime", "duration", "bytesIn", "bytesOut", "totalBytes",
+        "terminateReason", "profile", "price", "nodeName", "deviceModel", "deviceBrand",
+        "deviceCategory", "packageLimitBytes", "quotaExhausted", "localTimestamp",
+        "createdAt", "updatedAt"
+      ]
+    },
+    "CloudUserLoginHistory": {
+      "title": "CloudUserLoginHistory",
+      "description": "User login/logout audit history entry.",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string" },
+        "historyKey": { "type": "string" },
+        "username": { "type": "string" },
+        "loginTime": { "type": "string" },
+        "logoutTime": { "type": "string" },
+        "duration": { "type": "string" },
+        "bytesIn": { "type": "integer" },
+        "bytesOut": { "type": "integer" },
+        "totalBytes": { "type": "integer" },
+        "ipAddress": { "type": "string" },
+        "macAddress": { "type": "string" },
+        "deviceModel": { "type": "string" },
+        "deviceBrand": { "type": "string" },
+        "deviceCategory": { "type": "string" },
+        "nodeName": { "type": "string" },
+        "profile": { "type": "string" },
+        "price": { "type": "string" },
+        "terminateReason": { "type": "string" },
+        "packageLimitBytes": { "type": "integer" },
+        "localTimestamp": { "type": "integer" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "userId", "historyKey", "username", "loginTime", "logoutTime", "duration",
+        "bytesIn", "bytesOut", "totalBytes", "ipAddress", "macAddress", "deviceModel",
+        "deviceBrand", "deviceCategory", "nodeName", "profile", "price", "terminateReason",
+        "packageLimitBytes", "localTimestamp", "createdAt", "updatedAt"
+      ]
+    },
+    "CloudRouterErrorLog": {
+      "title": "CloudRouterErrorLog",
+      "description": "Router and app operation error log.",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string" },
+        "errorKey": { "type": "string" },
+        "localTimestamp": { "type": "integer" },
+        "operation": { "type": "string" },
+        "errorMessage": { "type": "string" },
+        "details": { "type": "string" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["userId", "errorKey", "localTimestamp", "operation", "errorMessage", "details", "createdAt", "updatedAt"]
+    },
+    "CloudSystemEventLog": {
+      "title": "CloudSystemEventLog",
+      "description": "System and router operational audit event log.",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string" },
+        "eventKey": { "type": "string" },
+        "localTimestamp": { "type": "integer" },
+        "actionType": { "type": "string" },
+        "targetType": { "type": "string" },
+        "targetName": { "type": "string" },
+        "description": { "type": "string" },
+        "operatorUsername": { "type": "string" },
+        "routerIp": { "type": "string" },
+        "status": { "type": "string" },
+        "details": { "type": "string" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "userId", "eventKey", "localTimestamp", "actionType", "targetType", "targetName",
+        "description", "operatorUsername", "routerIp", "status", "details", "createdAt", "updatedAt"
+      ]
+    },
+    "CloudRouterTask": {
+      "title": "CloudRouterTask",
+      "description": "Queued offline router or custom-platform command task.",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string" },
+        "taskKey": { "type": "string" },
+        "taskType": { "type": "string" },
+        "cardId": { "type": "string" },
+        "cardName": { "type": "string" },
+        "payloadJson": { "type": "string" },
+        "localCreatedAt": { "type": "integer" },
+        "retryCount": { "type": "integer" },
+        "maxRetries": { "type": "integer" },
+        "nextAttemptTimestamp": { "type": "integer" },
+        "status": { "type": "string", "enum": ["PENDING", "PROCESSING", "FAILED", "COMPLETED"] },
+        "lastError": { "type": "string" },
+        "routerIp": { "type": "string" },
+        "targetMode": { "type": "string", "enum": ["API", "PLATFORM"] },
+        "actorUid": { "type": "string" },
+        "actorName": { "type": "string" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "userId", "taskKey", "taskType", "cardId", "cardName", "payloadJson",
+        "localCreatedAt", "retryCount", "maxRetries", "nextAttemptTimestamp", "status",
+        "lastError", "routerIp", "targetMode", "actorUid", "actorName", "createdAt", "updatedAt"
+      ]
     },
     "MonthlyProfitCloudRecord": {
       "title": "MonthlyProfitCloudRecord",
@@ -394,6 +555,7 @@
         "cardsCount": { "type": "integer" },
         "profilesCount": { "type": "integer" },
         "nodesCount": { "type": "integer" },
+        "chunkCount": { "type": "integer" },
         "cardsJson": { "type": "string" },
         "profilesJson": { "type": "string" },
         "nodesJson": { "type": "string" },
@@ -464,6 +626,10 @@
       "schema": { "$ref": "#/entities/CloudSharedInventory" },
       "description": "Workspace router inventories shared with authorized sub-users."
     },
+    "/workspaces/{ownerUid}/shared_inventories/{routerId}/chunks/{chunkId}": {
+      "schema": { "$ref": "#/entities/CloudInventoryChunk" },
+      "description": "Overflow card payload chunks for shared workspace inventories."
+    },
     "/workspaces/{ownerUid}/member_activity/{activityId}": {
       "schema": { "$ref": "#/entities/CloudWorkspaceActivity" },
       "description": "Audit log entries attributed to sub-users in the workspace."
@@ -479,6 +645,10 @@
     "/users/{userId}/router_inventories/{routerId}": {
       "schema": { "$ref": "#/entities/CloudRouterInventory" },
       "description": "User-owned full imported router and custom platform inventory snapshots."
+    },
+    "/users/{userId}/router_inventories/{routerId}/chunks/{chunkId}": {
+      "schema": { "$ref": "#/entities/CloudInventoryChunk" },
+      "description": "Overflow card payload chunks for large router inventories."
     },
     "/users/{userId}/pos_agents/{agentId}": {
       "schema": { "$ref": "#/entities/CloudPosAgent" },
@@ -503,6 +673,26 @@
     "/users/{userId}/monthly_profits/{monthKey}": {
       "schema": { "$ref": "#/entities/MonthlyProfitCloudRecord" },
       "description": "User-owned monthly profit summaries keyed by YYYY-MM."
+    },
+    "/users/{userId}/session_archive/{sessionDocId}": {
+      "schema": { "$ref": "#/entities/CloudSessionArchive" },
+      "description": "User-owned archived hotspot sessions."
+    },
+    "/users/{userId}/user_login_history/{historyDocId}": {
+      "schema": { "$ref": "#/entities/CloudUserLoginHistory" },
+      "description": "User-owned login/logout history records."
+    },
+    "/users/{userId}/router_error_logs/{errorDocId}": {
+      "schema": { "$ref": "#/entities/CloudRouterErrorLog" },
+      "description": "User-owned router and application error logs."
+    },
+    "/users/{userId}/system_event_logs/{eventDocId}": {
+      "schema": { "$ref": "#/entities/CloudSystemEventLog" },
+      "description": "User-owned system and router operational event logs."
+    },
+    "/users/{userId}/router_tasks/{taskDocId}": {
+      "schema": { "$ref": "#/entities/CloudRouterTask" },
+      "description": "User-owned queued offline router and custom-platform tasks."
     }
   }
 }

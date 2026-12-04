@@ -28,7 +28,7 @@ import androidx.sqlite.db.SupportSQLiteDatabase
         WorkspaceQuotaCardEntity::class,
         WorkspaceSettlementCacheEntity::class
     ],
-    version = 22,
+    version = 23,
     exportSchema = false
 )
 abstract class AppDatabase : RoomDatabase() {
@@ -244,6 +244,61 @@ abstract class AppDatabase : RoomDatabase() {
             }
         }
 
+        val MIGRATION_22_23 = object : Migration(22, 23) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL(
+                    """
+                    CREATE TABLE IF NOT EXISTS local_cards_new (
+                        name TEXT NOT NULL,
+                        routerIp TEXT NOT NULL DEFAULT '',
+                        cardId TEXT NOT NULL,
+                        password TEXT NOT NULL,
+                        profile TEXT NOT NULL,
+                        uptime TEXT NOT NULL,
+                        bytesIn INTEGER NOT NULL,
+                        bytesOut INTEGER NOT NULL,
+                        limitUptime TEXT NOT NULL,
+                        limitBytesTotal INTEGER NOT NULL,
+                        comment TEXT NOT NULL,
+                        disabled INTEGER NOT NULL,
+                        price TEXT NOT NULL,
+                        cardType TEXT NOT NULL,
+                        createdTimestamp INTEGER NOT NULL,
+                        firstSeenTimestamp INTEGER NOT NULL,
+                        lastSyncTimestamp INTEGER NOT NULL,
+                        sourceSystem TEXT NOT NULL,
+                        PRIMARY KEY(name, routerIp)
+                    )
+                    """.trimIndent()
+                )
+                db.execSQL(
+                    """
+                    INSERT INTO local_cards_new (
+                        name, routerIp, cardId, password, profile, uptime, bytesIn, bytesOut,
+                        limitUptime, limitBytesTotal, comment, disabled, price, cardType,
+                        createdTimestamp, firstSeenTimestamp, lastSyncTimestamp, sourceSystem
+                    )
+                    SELECT
+                        name, '', cardId, password, profile, uptime, bytesIn, bytesOut,
+                        limitUptime, limitBytesTotal, comment, disabled, price, cardType,
+                        createdTimestamp, firstSeenTimestamp, lastSyncTimestamp, sourceSystem
+                    FROM local_cards
+                    """.trimIndent()
+                )
+                db.execSQL("DROP TABLE local_cards")
+                db.execSQL("ALTER TABLE local_cards_new RENAME TO local_cards")
+                db.execSQL("CREATE INDEX IF NOT EXISTS index_local_cards_routerIp ON local_cards(routerIp)")
+                db.execSQL("CREATE INDEX IF NOT EXISTS index_local_cards_createdTimestamp ON local_cards(createdTimestamp)")
+                db.execSQL("CREATE INDEX IF NOT EXISTS index_local_cards_profile ON local_cards(profile)")
+                db.execSQL("CREATE INDEX IF NOT EXISTS index_local_cards_disabled ON local_cards(disabled)")
+                db.execSQL("CREATE INDEX IF NOT EXISTS index_local_cards_sourceSystem ON local_cards(sourceSystem)")
+                db.execSQL("CREATE INDEX IF NOT EXISTS index_local_cards_cardId ON local_cards(cardId)")
+
+                db.execSQL("ALTER TABLE batch_history ADD COLUMN routerIp TEXT NOT NULL DEFAULT ''")
+                db.execSQL("ALTER TABLE monthly_profit_records ADD COLUMN packageBreakdownJson TEXT NOT NULL DEFAULT ''")
+            }
+        }
+
         @Volatile
         private var INSTANCE: AppDatabase? = null
 
@@ -254,7 +309,13 @@ abstract class AppDatabase : RoomDatabase() {
                     AppDatabase::class.java,
                     "netmanager_database"
                 )
-                    .addMigrations(MIGRATION_18_19, MIGRATION_19_20, MIGRATION_20_21, MIGRATION_21_22)
+                    .addMigrations(
+                        MIGRATION_18_19,
+                        MIGRATION_19_20,
+                        MIGRATION_20_21,
+                        MIGRATION_21_22,
+                        MIGRATION_22_23
+                    )
                     .build()
                 INSTANCE = instance
                 instance

@@ -127,13 +127,12 @@ import androidx.core.content.FileProvider
 import com.example.data.local.CachedPortalMeta
 import com.example.data.local.WebPortalCacheManager
 import com.example.data.model.ConnectionState
-import com.example.data.model.PlatformBridgeUiState
 import com.example.data.network.NetworkUtils
-import com.example.data.network.PlatformBridgeEngine
 import com.example.data.network.RouterConnectionParser
-import com.example.ui.theme.CyberGreenPrimary
 import com.example.ui.theme.StatusActiveGreen
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import okhttp3.OkHttpClient
@@ -210,12 +209,7 @@ private class WebPortalJsBridge(
 @Composable
 fun WebPortalScreen(
     portalState: ConnectionState.WebPortal,
-    bridgeUiState: PlatformBridgeUiState = PlatformBridgeUiState.Idle,
     onDisconnect: () -> Unit,
-    onRetryApiConnection: (() -> Unit)? = null,
-    onBridgeToSystem: ((activeUrl: String, cookies: String, rawInspectionJson: String?) -> Unit)? = null,
-    onSubmitBridgeDetails: ((activeUrl: String, cookies: String, rawInspectionJson: String?, host: String, port: Int, username: String, password: String, useHttps: Boolean) -> Unit)? = null,
-    onDismissBridgePrompt: (() -> Unit)? = null,
     onArchiveSaved: ((CachedPortalMeta) -> Unit)? = null,
     onActivityRecorded: ((actionType: String, target: String, description: String) -> Unit)? = null,
     modifier: Modifier = Modifier
@@ -233,13 +227,12 @@ fun WebPortalScreen(
     var mainFrameError by remember(portalState.url) { mutableStateOf<String?>(null) }
     var partialLoadWarning by remember(portalState.url) { mutableStateOf<String?>(null) }
     var autoCacheRecoveryAttempted by remember(portalState.url) { mutableStateOf(false) }
+    var transientRetryAttempted by remember(portalState.url) { mutableStateOf(false) }
     var lastAutoFilledUrl by remember(portalState.url) { mutableStateOf<String?>(null) }
     var lastSnapshotUrl by remember(portalState.url) { mutableStateOf<String?>(null) }
     var lastRecordedPathUrl by remember(portalState.url) { mutableStateOf<String?>(null) }
     var pendingUploadCallback by remember { mutableStateOf<ValueCallback<Array<Uri>>?>(null) }
     var showOverflowMenu by remember { mutableStateOf(false) }
-    var lastCapturedInspectionJson by remember(portalState.url) { mutableStateOf<String?>(null) }
-    var lastCapturedCookies by remember(portalState.url) { mutableStateOf("") }
     var bookmarks by remember(portalState.url) {
         mutableStateOf(PortalBookmarkStore.load(context, portalState.url))
     }
@@ -311,9 +304,32 @@ fun WebPortalScreen(
             showingOfflineArchive = false
             mainFrameError = null
             partialLoadWarning = null
+            transientRetryAttempted = false
             webViewRef?.settings?.cacheMode = WebSettings.LOAD_DEFAULT
             webViewRef?.loadUrl(targetLiveUrl)
             Toast.makeText(context, "✅ عاد الاتصال بالإنترنت — جاري التحديث المباشر", Toast.LENGTH_SHORT).show()
+        }
+    }
+
+    // Periodic session keepalive + CookieManager disk flush so platform logins never silently time out
+    LaunchedEffect(portalState.url, isDeviceOnline, showingOfflineArchive) {
+        while (isActive) {
+            delay(45_000L)
+            runCatching { CookieManager.getInstance().flush() }
+            val wv = webViewRef
+            if (wv != null && isDeviceOnline && !showingOfflineArchive && !isLoading && mainFrameError == null) {
+                val activeUrl = currentUrl
+                if (activeUrl.startsWith("http", ignoreCase = true) && isHostAuthorizedForUrl(activeUrl)) {
+                    mainHandler.post {
+                        runCatching {
+                            wv.evaluateJavascript(
+                                "(function(){try{fetch(window.location.href,{method:'HEAD',credentials:'include',cache:'no-store'}).catch(function(){});}catch(e){}})();",
+                                null
+                            )
+                        }
+                    }
+                }
+            }
         }
     }
 
@@ -675,22 +691,6 @@ fun WebPortalScreen(
         }
     }
 
-    fun triggerBridgeExtraction() {
-        if (onBridgeToSystem == null || bridgeUiState is PlatformBridgeUiState.Bridging) return
-        val liveUrl = currentUrl.takeIf { it.startsWith("http", ignoreCase = true) } ?: portalState.url
-        val cookies = runCatching { CookieManager.getInstance().getCookie(liveUrl) }.getOrNull().orEmpty()
-        lastCapturedCookies = cookies
-        val wv = webViewRef
-        if (wv != null && !showingOfflineArchive) {
-            wv.evaluateJavascript(PlatformBridgeEngine.buildDomAndSessionInspectionScript()) { rawJson ->
-                lastCapturedInspectionJson = rawJson
-                onBridgeToSystem(liveUrl, cookies, rawJson)
-            }
-        } else {
-            onBridgeToSystem(liveUrl, cookies, lastCapturedInspectionJson)
-        }
-    }
-
     Scaffold(
         modifier = modifier.fillMaxSize(),
         contentWindowInsets = WindowInsets.safeDrawing,
@@ -739,38 +739,6 @@ fun WebPortalScreen(
                     }
                 },
                 actions = {
-                    if (onBridgeToSystem != null) {
-                        val isBridgingNow = bridgeUiState is PlatformBridgeUiState.Bridging
-                        Button(
-                            onClick = { triggerBridgeExtraction() },
-                            enabled = !isBridgingNow,
-                            colors = ButtonDefaults.buttonColors(
-                                containerColor = CyberGreenPrimary,
-                                contentColor = Color.White
-                            ),
-                            contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
-                            shape = RoundedCornerShape(10.dp),
-                            modifier = Modifier
-                                .height(36.dp)
-                                .testTag("web_portal_bridge_to_system_btn")
-                        ) {
-                            if (isBridgingNow) {
-                                CircularProgressIndicator(
-                                    color = Color.White,
-                                    strokeWidth = 2.dp,
-                                    modifier = Modifier.size(14.dp)
-                                )
-                            } else {
-                                Icon(Icons.Default.Bolt, contentDescription = null, modifier = Modifier.size(15.dp))
-                            }
-                            Spacer(modifier = Modifier.width(4.dp))
-                            Text(
-                                text = if (isBridgingNow) "جاري الجلب..." else "جلب كل شيء",
-                                fontSize = 11.sp,
-                                fontWeight = FontWeight.Bold
-                            )
-                        }
-                    }
                     IconButton(
                         onClick = {
                             mainFrameError = null
@@ -918,48 +886,6 @@ fun WebPortalScreen(
                 }
             }
 
-            // Smart Platform Bridge progress banner
-            AnimatedVisibility(visible = bridgeUiState is PlatformBridgeUiState.Bridging) {
-                val bridgingStep = (bridgeUiState as? PlatformBridgeUiState.Bridging)?.step.orEmpty()
-                Surface(
-                    color = CyberGreenPrimary.copy(alpha = 0.12f),
-                    border = BorderStroke(1.dp, CyberGreenPrimary.copy(alpha = 0.4f)),
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .testTag("web_portal_bridging_banner")
-                ) {
-                    Column(modifier = Modifier.fillMaxWidth()) {
-                        Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .padding(horizontal = 12.dp, vertical = 8.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(10.dp)
-                        ) {
-                            CircularProgressIndicator(
-                                color = CyberGreenPrimary,
-                                strokeWidth = 2.5.dp,
-                                modifier = Modifier.size(16.dp)
-                            )
-                            Text(
-                                text = bridgingStep.ifBlank { "جاري الربط وجلب البيانات للنظام..." },
-                                style = MaterialTheme.typography.labelMedium,
-                                fontWeight = FontWeight.Bold,
-                                color = CyberGreenPrimary,
-                                maxLines = 2,
-                                overflow = TextOverflow.Ellipsis
-                            )
-                        }
-                        LinearProgressIndicator(
-                            color = CyberGreenPrimary,
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .height(2.dp)
-                        )
-                    }
-                }
-            }
-
             // Dedicated Offline Alert Banner (تنبيه واضح لوضع الأوفلاين والنسخة المؤقتة)
             AnimatedVisibility(visible = isEffectiveOffline) {
                 Surface(
@@ -1087,44 +1013,6 @@ fun WebPortalScreen(
                             Icon(Icons.Default.Refresh, contentDescription = null, modifier = Modifier.size(14.dp))
                             Spacer(modifier = Modifier.width(4.dp))
                             Text("تحديث كامل", fontSize = 11.sp, fontWeight = FontWeight.Bold)
-                        }
-                    }
-                }
-            }
-
-            // Optional 1-tap upgrade strip when inside MikroTik WebFig fallback mode
-            if (portalState.isMikroTikWebFig && onRetryApiConnection != null) {
-                Surface(
-                    color = MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.7f),
-                    modifier = Modifier.fillMaxWidth()
-                ) {
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(horizontal = 12.dp, vertical = 6.dp),
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        Text(
-                            text = "واجهة WebFig للراوتر مفتوحة • فعّل API من IP -> Services للإدارة الكاملة",
-                            style = MaterialTheme.typography.labelSmall,
-                            color = MaterialTheme.colorScheme.onSecondaryContainer,
-                            modifier = Modifier.weight(1f),
-                            maxLines = 2,
-                            overflow = TextOverflow.Ellipsis
-                        )
-                        Spacer(modifier = Modifier.width(8.dp))
-                        FilledTonalButton(
-                            onClick = onRetryApiConnection,
-                            contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
-                            shape = RoundedCornerShape(8.dp),
-                            modifier = Modifier
-                                .height(34.dp)
-                                .testTag("web_portal_retry_api_btn")
-                        ) {
-                            Icon(Icons.Default.Bolt, contentDescription = null, modifier = Modifier.size(14.dp))
-                            Spacer(modifier = Modifier.width(4.dp))
-                            Text("تجربة API (8728)", fontSize = 11.sp, fontWeight = FontWeight.Bold)
                         }
                     }
                 }
@@ -1415,6 +1303,7 @@ fun WebPortalScreen(
                                     if (!url.isNullOrBlank()) {
                                         currentUrl = url
                                         showingOfflineArchive = false
+                                        transientRetryAttempted = false
                                         runCatching { CookieManager.getInstance().flush() }
                                         if (url != lastRecordedPathUrl && url.startsWith("http", ignoreCase = true)) {
                                             lastRecordedPathUrl = url
@@ -1506,7 +1395,11 @@ fun WebPortalScreen(
                                     if (request?.isForMainFrame == true) {
                                         isLoading = false
                                         isHydratingContent = false
-                                        if (!failingUrl.startsWith("file://", ignoreCase = true) &&
+                                        val onlineNow = isLocalHost || NetworkUtils.isNetworkOnline(context)
+                                        isDeviceOnline = onlineNow
+                                        runCatching { CookieManager.getInstance().flush() }
+                                        if (!onlineNow &&
+                                            !failingUrl.startsWith("file://", ignoreCase = true) &&
                                             archiveFile.exists() && archiveFile.length() > 0L
                                         ) {
                                             showingOfflineArchive = true
@@ -1518,16 +1411,28 @@ fun WebPortalScreen(
                                                 "🟠 انقطع الاتصال — تم التحويل لآخر نسخة محفوظة تلقائياً",
                                                 Toast.LENGTH_SHORT
                                             ).show()
+                                        } else if (onlineNow &&
+                                            !transientRetryAttempted &&
+                                            failingUrl.startsWith("http", ignoreCase = true)
+                                        ) {
+                                            // Transient timeout / socket reset while online: retry transparently without destroying live session cookies
+                                            transientRetryAttempted = true
+                                            partialLoadWarning = "بطء مؤقت في الاستجابة — جاري إعادة المحاولة تلقائياً مع الحفاظ على الجلسة..."
+                                            view?.postDelayed({
+                                                if (view.url.isNullOrBlank() || view.url == failingUrl || mainFrameError == null) {
+                                                    view.settings.cacheMode = WebSettings.LOAD_DEFAULT
+                                                    view.loadUrl(failingUrl)
+                                                }
+                                            }, 1200L)
                                         } else {
                                             val desc = error?.description?.toString()?.takeIf { it.isNotBlank() }
-                                            mainFrameError = desc ?: "تعذر تحميل صفحة لوحة التحكم. تحقق من اتصال الإنترنت وحاول مجدداً."
+                                            mainFrameError = desc ?: "تعذر تحميل صفحة لوحة التحكم. تحقق من اتصال الشبكة وحاول مجدداً."
                                         }
                                     } else if (failingUrl.endsWith(".js", true) ||
                                         failingUrl.endsWith(".mjs", true) ||
-                                        failingUrl.endsWith(".css", true) ||
-                                        failingUrl.contains("/api/", true)
+                                        failingUrl.endsWith(".css", true)
                                     ) {
-                                        partialLoadWarning = "تعذر تحميل بعض بيانات الصفحة من الشبكة — اضغط تحديث كامل"
+                                        partialLoadWarning = "تعذر تحميل بعض ملفات الصفحة من الشبكة — اضغط تحديث"
                                     }
                                 }
                             }
@@ -1622,136 +1527,5 @@ fun WebPortalScreen(
                 }
             }
         }
-    }
-
-    val bridgeDetailsPrompt = bridgeUiState as? PlatformBridgeUiState.NeedsRouterDetails
-    if (bridgeDetailsPrompt != null && onSubmitBridgeDetails != null) {
-        var hostInput by remember(bridgeDetailsPrompt) { mutableStateOf(bridgeDetailsPrompt.prefillHost) }
-        var portInput by remember(bridgeDetailsPrompt) { mutableStateOf(bridgeDetailsPrompt.prefillPort.toString()) }
-        var userInput by remember(bridgeDetailsPrompt) { mutableStateOf(bridgeDetailsPrompt.prefillUsername) }
-        var passInput by remember(bridgeDetailsPrompt) { mutableStateOf(bridgeDetailsPrompt.prefillPassword) }
-        var useHttpsInput by remember(bridgeDetailsPrompt) { mutableStateOf(bridgeDetailsPrompt.prefillUseHttps) }
-        var showPass by remember { mutableStateOf(false) }
-
-        AlertDialog(
-            onDismissRequest = { onDismissBridgePrompt?.invoke() },
-            icon = {
-                Icon(
-                    imageVector = Icons.Default.Bolt,
-                    contentDescription = null,
-                    tint = CyberGreenPrimary
-                )
-            },
-            title = {
-                Text(
-                    text = "استكمال بيانات الربط بالنظام",
-                    style = MaterialTheme.typography.titleMedium,
-                    fontWeight = FontWeight.Bold
-                )
-            },
-            text = {
-                Column(
-                    verticalArrangement = Arrangement.spacedBy(10.dp),
-                    modifier = Modifier.fillMaxWidth()
-                ) {
-                    Text(
-                        text = bridgeDetailsPrompt.reason,
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                    )
-                    OutlinedTextField(
-                        value = hostInput,
-                        onValueChange = { hostInput = it },
-                        label = { Text("عنوان الراوتر / الدومين المرتبط") },
-                        singleLine = true,
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .testTag("bridge_dialog_host_input")
-                    )
-                    OutlinedTextField(
-                        value = portInput,
-                        onValueChange = { portInput = it.filter { ch -> ch.isDigit() }.take(5) },
-                        label = { Text("منفذ MikroTik API / REST") },
-                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
-                        singleLine = true,
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .testTag("bridge_dialog_port_input")
-                    )
-                    OutlinedTextField(
-                        value = userInput,
-                        onValueChange = { userInput = it },
-                        label = { Text("اسم مستخدم الراوتر") },
-                        singleLine = true,
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .testTag("bridge_dialog_user_input")
-                    )
-                    OutlinedTextField(
-                        value = passInput,
-                        onValueChange = { passInput = it },
-                        label = { Text("كلمة مرور الراوتر") },
-                        singleLine = true,
-                        visualTransformation = if (showPass) VisualTransformation.None else PasswordVisualTransformation(),
-                        trailingIcon = {
-                            IconButton(onClick = { showPass = !showPass }) {
-                                Icon(
-                                    imageVector = if (showPass) Icons.Default.VisibilityOff else Icons.Default.Visibility,
-                                    contentDescription = if (showPass) "إخفاء كلمة المرور" else "إظهار كلمة المرور"
-                                )
-                            }
-                        },
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .testTag("bridge_dialog_pass_input")
-                    )
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        Text(
-                            text = "اتصال آمن HTTPS / SSL",
-                            style = MaterialTheme.typography.bodySmall
-                        )
-                        Switch(
-                            checked = useHttpsInput,
-                            onCheckedChange = { useHttpsInput = it }
-                        )
-                    }
-                }
-            },
-            confirmButton = {
-                Button(
-                    onClick = {
-                        val liveUrl = currentUrl.takeIf { it.startsWith("http", ignoreCase = true) } ?: portalState.url
-                        val parsedPort = portInput.toIntOrNull()?.takeIf { it in 1..65535 } ?: 8728
-                        onSubmitBridgeDetails(
-                            liveUrl,
-                            lastCapturedCookies,
-                            lastCapturedInspectionJson,
-                            hostInput.trim(),
-                            parsedPort,
-                            userInput.trim(),
-                            passInput,
-                            useHttpsInput
-                        )
-                    },
-                    enabled = hostInput.isNotBlank(),
-                    colors = ButtonDefaults.buttonColors(containerColor = CyberGreenPrimary),
-                    modifier = Modifier.testTag("bridge_dialog_submit_btn")
-                ) {
-                    Text("اتصال وجلب للنظام", fontWeight = FontWeight.Bold)
-                }
-            },
-            dismissButton = {
-                TextButton(
-                    onClick = { onDismissBridgePrompt?.invoke() },
-                    modifier = Modifier.testTag("bridge_dialog_cancel_btn")
-                ) {
-                    Text("البقاء بالمنصة")
-                }
-            }
-        )
     }
 }

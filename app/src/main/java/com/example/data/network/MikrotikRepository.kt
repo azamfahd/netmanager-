@@ -15,6 +15,7 @@ import com.example.data.model.RouterConnectionConfig
 import com.example.data.model.RouterResource
 import com.example.data.util.StockActivationResult
 import com.example.data.util.VoucherSerialEngine
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
@@ -143,15 +144,27 @@ class MikrotikRepository(
             prev.sourceSystem != next.sourceSystem
     }
 
-    suspend fun syncCardsToRoom(cards: List<HotspotCard>) {
+    suspend fun syncCardsToRoom(cards: List<HotspotCard>, routerIp: String = currentRouterIp()) {
         val dao = appDao ?: return
+        val cleanIp = routerIp.trim()
         try {
-            val existing = dao.getAllLocalCardsSync().associateBy { it.name }
+            val existing = if (cleanIp.isNotBlank()) {
+                dao.getLocalCardsByRouterSync(cleanIp).associateBy { it.name }
+            } else {
+                dao.getAllLocalCardsSync().associateBy { it.name }
+            }
+            val legacyByName = if (cleanIp.isNotBlank()) {
+                dao.getLocalCardsByRouterSync("").associateBy { it.name }
+            } else {
+                emptyMap()
+            }
             val changedEntities = ArrayList<com.example.data.local.LocalCardEntity>()
             cards.forEach { card ->
                 val prevEntity = existing[card.name]
+                val legacyEntity = if (prevEntity == null) legacyByName[card.name] else null
                 val explicitTs = extractExplicitTimestamp(card)
                 val prevTs = prevEntity?.createdTimestamp?.takeIf { it > 0L }
+                    ?: legacyEntity?.createdTimestamp?.takeIf { it > 0L }
                 val createdTs = when {
                     explicitTs != null && (prevTs == null || explicitTs < prevTs) -> explicitTs
                     prevTs != null -> prevTs
@@ -161,26 +174,42 @@ class MikrotikRepository(
                 val candidate = com.example.data.local.LocalCardEntity.fromHotspotCard(
                     card = card,
                     existingCreatedTs = createdTs,
-                    source = if (card.isUserManagerCard) "usermanager" else "hotspot"
+                    source = if (card.isUserManagerCard) "usermanager" else "hotspot",
+                    routerIp = cleanIp
                 )
                 if (hasLocalCardChanged(prevEntity, candidate)) {
                     changedEntities.add(candidate)
                 }
             }
             if (changedEntities.isNotEmpty()) {
-                dao.insertOrUpdateLocalCards(changedEntities)
+                changedEntities.chunked(500).forEach { chunk ->
+                    dao.insertOrUpdateLocalCards(chunk)
+                }
+            }
+            if (cleanIp.isNotBlank() && legacyByName.isNotEmpty()) {
+                dao.deleteLegacyUnscopedCards()
             }
             if (cards.isEmpty()) {
                 if (existing.isNotEmpty()) {
-                    dao.clearAllLocalCards()
+                    if (cleanIp.isNotBlank()) {
+                        dao.clearLocalCardsForRouter(cleanIp)
+                    } else {
+                        dao.clearAllLocalCards()
+                    }
                 }
             } else {
                 val liveNames = cards.map { it.name }.toSet()
                 existing.keys.filter { !liveNames.contains(it) }.forEach { staleName ->
-                    dao.deleteLocalCardByName(staleName)
+                    if (cleanIp.isNotBlank()) {
+                        dao.deleteLocalCardByNameAndRouter(staleName, cleanIp)
+                    } else {
+                        dao.deleteLocalCardByName(staleName)
+                    }
                 }
             }
-        } catch (_: Exception) {}
+        } catch (e: Exception) {
+            Log.w("MikrotikRepository", "syncCardsToRoom failed for router=$cleanIp: ${e.message}")
+        }
     }
 
     private suspend fun processHistoricalUmSessions(sessions: List<com.example.data.local.SessionArchiveEntity>) {
@@ -205,7 +234,11 @@ class MikrotikRepository(
                 lastSyncedUmSessionsSignature = sig
                 appDao?.insertOrUpdateSessions(sessions)
             }
-        } catch (_: Exception) {}
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            Log.w("MikrotikRepo", "processHistoricalUmSessions failed: ${e.message}")
+        }
     }
 
     private fun fetchRestUmUserProfiles(baseUrl: String, credential: String): Map<String, Pair<String, String>> {
@@ -237,7 +270,9 @@ class MikrotikRepository(
                         if (result.isNotEmpty()) return result
                     }
                 }
-            } catch (_: Exception) {}
+            } catch (e: Exception) {
+                Log.w("MikrotikRepo", "fetchRestUmUserProfiles failed at $url: ${e.message}")
+            }
         }
         return result
     }
@@ -301,39 +336,61 @@ class MikrotikRepository(
                         }
                     }
                 }
-            } catch (_: Exception) {}
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                Log.w("MikrotikRepo", "fetchRestUserManagerSessions failed at $url: ${e.message}")
+            }
         }
     }
 
     suspend fun upsertLocalCardPreservingTimestamp(
         card: HotspotCard,
-        source: String = if (card.isUserManagerCard) "usermanager" else "hotspot"
+        source: String = if (card.isUserManagerCard) "usermanager" else "hotspot",
+        routerIp: String = currentRouterIp()
     ) {
         val dao = appDao ?: return
+        val cleanIp = routerIp.trim()
         try {
+            val existingEntity = if (cleanIp.isNotBlank()) {
+                dao.getLocalCardByNameAndRouter(card.name, cleanIp) ?: dao.getLocalCardByName(card.name)
+            } else {
+                dao.getLocalCardByName(card.name)
+            }
             val existingTs = cardTimestampCache[card.name]?.takeIf { it > 0L }
-                ?: dao.getLocalCardByName(card.name)?.createdTimestamp?.takeIf { it > 0L }
+                ?: existingEntity?.createdTimestamp?.takeIf { it > 0L }
                 ?: getCardCreationTimestamp(card)
             cardTimestampCache[card.name] = existingTs
             dao.insertOrUpdateLocalCard(
                 com.example.data.local.LocalCardEntity.fromHotspotCard(
                     card = card,
                     existingCreatedTs = existingTs,
-                    source = source
+                    source = source,
+                    routerIp = cleanIp
                 )
             )
-        } catch (_: Exception) {}
+        } catch (e: Exception) {
+            Log.w("MikrotikRepository", "upsertLocalCardPreservingTimestamp failed: ${e.message}")
+        }
     }
 
-    suspend fun initializeFromLocalDatabase(skipInMemoryRestore: Boolean = false) {
+    suspend fun initializeFromLocalDatabase(
+        skipInMemoryRestore: Boolean = false,
+        routerIp: String = currentRouterIp()
+    ) {
         val dao = appDao ?: return
+        val cleanIp = routerIp.trim()
         try {
             dao.purgeDemoNodes()
             dao.deleteUnscopedLegacyNodes()
 
             if (!skipInMemoryRestore) {
-                // Fallback Local Cards Cache only when no per-router snapshot was restored
-                val localCards = dao.getAllLocalCardsSync()
+                // Fallback Local Cards Cache scoped to active router when known
+                val localCards = if (cleanIp.isNotBlank()) {
+                    dao.getLocalCardsByRouterSync(cleanIp).ifEmpty { dao.getLocalCardsByRouterSync("") }
+                } else {
+                    dao.getAllLocalCardsSync()
+                }
                 if (localCards.isNotEmpty()) {
                     localCards.forEach {
                         if (it.createdTimestamp > 0L) {
@@ -361,9 +418,12 @@ class MikrotikRepository(
 
     private fun buildRouterOkHttpClient(): OkHttpClient {
         val builder = OkHttpClient.Builder()
-            .connectTimeout(15, TimeUnit.SECONDS)
-            .readTimeout(20, TimeUnit.SECONDS)
-            .writeTimeout(20, TimeUnit.SECONDS)
+            .connectTimeout(20, TimeUnit.SECONDS)
+            .readTimeout(45, TimeUnit.SECONDS)
+            .writeTimeout(30, TimeUnit.SECONDS)
+            .callTimeout(60, TimeUnit.SECONDS)
+            .pingInterval(25, TimeUnit.SECONDS)
+            .retryOnConnectionFailure(true)
         try {
             val tmf = javax.net.ssl.TrustManagerFactory.getInstance(
                 javax.net.ssl.TrustManagerFactory.getDefaultAlgorithm()
@@ -431,7 +491,9 @@ class MikrotikRepository(
                         javax.net.ssl.HttpsURLConnection.getDefaultHostnameVerifier().verify(hostname, session)
                 }
             }
-        } catch (_: Exception) {}
+        } catch (e: Exception) {
+            Log.w("MikrotikRepo", "buildRouterOkHttpClient SSL setup failed: ${e.message}")
+        }
         return builder.build()
     }
 
@@ -446,9 +508,10 @@ class MikrotikRepository(
     private val httpClient = buildRouterOkHttpClient()
 
     private val probeHttpClient = httpClient.newBuilder()
-        .connectTimeout(3, TimeUnit.SECONDS)
-        .readTimeout(4, TimeUnit.SECONDS)
-        .callTimeout(6, TimeUnit.SECONDS)
+        .connectTimeout(6, TimeUnit.SECONDS)
+        .readTimeout(10, TimeUnit.SECONDS)
+        .callTimeout(14, TimeUnit.SECONDS)
+        .retryOnConnectionFailure(true)
         .build()
 
     private fun extractHostFromUrl(url: String): String {
@@ -467,7 +530,8 @@ class MikrotikRepository(
         val lanNet = NetworkUtils.findLanNetwork(targetHost = host) ?: return base
         return try {
             base.newBuilder().socketFactory(lanNet.socketFactory).build()
-        } catch (_: Exception) {
+        } catch (e: Exception) {
+            Log.w("MikrotikRepo", "clientForHost socketFactory failed: ${e.message}")
             base
         }
     }
@@ -494,6 +558,14 @@ class MikrotikRepository(
     private var lastFullSyncTimeMs: Long = 0L
     @Volatile
     private var lastHeartbeatSnapshotDiskSaveMs: Long = 0L
+    @Volatile
+    private var cachedMacToHostName: Map<String, String> = emptyMap()
+    @Volatile
+    private var cachedIpToHostName: Map<String, String> = emptyMap()
+    @Volatile
+    private var cachedMacToInterface: Map<String, String> = emptyMap()
+    @Volatile
+    private var cachedMacToServer: Map<String, String> = emptyMap()
     private val customAddedNodes = java.util.concurrent.CopyOnWriteArrayList<com.example.data.model.NetworkNode>()
     private val deletedNodeIds = java.util.concurrent.ConcurrentHashMap.newKeySet<String>()
     private val deletedNodeKeys = java.util.concurrent.ConcurrentHashMap.newKeySet<String>()
@@ -1668,7 +1740,7 @@ class MikrotikRepository(
                 }
 
                 val isLocalTarget = RouterConnectionParser.isPrivateOrLocalIpv4(cleanConfig.ipAddress)
-                val socketTimeoutMs = if (isLocalTarget) 2400 else 3800
+                val socketTimeoutMs = if (isLocalTarget) 4500 else 9500
 
                 val authRejectedRef = java.util.concurrent.atomic.AtomicReference<String?>(null)
                 val lastSslRef = java.util.concurrent.atomic.AtomicReference<String?>(null)
@@ -2010,7 +2082,7 @@ class MikrotikRepository(
         }
 
         val isLocalTarget = RouterConnectionParser.isPrivateOrLocalIpv4(cleanConfig.ipAddress)
-        val connectTimeoutMs = if (isLocalTarget) 2500 else 4000
+        val connectTimeoutMs = if (isLocalTarget) 4500 else 9500
         val restClient = clientForHost(cleanConfig.ipAddress, isProbe = true)
             .newBuilder()
             .followRedirects(false)
@@ -2189,7 +2261,7 @@ class MikrotikRepository(
         }
 
         for ((idx, candidate) in apiCandidates.withIndex()) {
-            val candidateTimeout = if (idx == 0) connectTimeoutMs else minOf(connectTimeoutMs, 2000)
+            val candidateTimeout = if (idx == 0) connectTimeoutMs else minOf(connectTimeoutMs, if (isLocalTarget) 3500 else 7500)
             attemptSocketCandidate(candidate, candidateTimeout)?.let { return it }
             if (authErrorMsg != null || dnsFailed || noRouteMsg != null) break
             if (timedOut && idx == 0 && !cleanConfig.autoDetectProtocol && !cleanConfig.useHttps && candidate.port != 8729) {
@@ -2298,7 +2370,7 @@ class MikrotikRepository(
             else ->
                 "تعذر الاتصال المباشر بالراوتر (${cleanConfig.ipAddress}:$triedPorts) عبر RouterOS API."
         }
-        return VerifyConnectOutcome.Failure(message = detailedFailure, fallbackPortalUrl = webFigUrl)
+        return VerifyConnectOutcome.Failure(message = detailedFailure, fallbackPortalUrl = null)
     }
 
     private suspend fun performFastInitialHandshake() {
@@ -2413,6 +2485,10 @@ class MikrotikRepository(
                     macToHostName[mac] = comment
                 }
             }
+            cachedMacToHostName = macToHostName.toMap()
+            cachedIpToHostName = ipToHostName.toMap()
+            cachedMacToInterface = socketMacToInterface.toMap()
+            cachedMacToServer = macToServer.toMap()
 
             // Fetch Active Users (High priority for network management) & enrich host/device metadata
             val activeResult = routerOsApiClient.getActiveHotspotUsers()
@@ -2543,7 +2619,11 @@ class MikrotikRepository(
                     if (umSessions.isNotEmpty()) {
                         processHistoricalUmSessions(umSessions)
                     }
-                } catch (_: Exception) {}
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (e: Exception) {
+                    Log.w("MikrotikRepo", "API UM history fetch failed: ${e.message}")
+                }
             }
         }
     }
@@ -2566,7 +2646,9 @@ class MikrotikRepository(
                 rxSpeedKbps = _resourceState.value.rxSpeedKbps,
                 txSpeedKbps = _resourceState.value.txSpeedKbps
             )
-        } catch (_: Exception) {}
+        } catch (e: Exception) {
+            Log.w("MikrotikRepo", "parseResource JSON failed: ${e.message}")
+        }
     }
 
     private suspend fun fetchLiveRouterData(baseUrl: String, credential: String) {
@@ -2594,7 +2676,11 @@ class MikrotikRepository(
                             }
                         }
                     }
-                } catch (_: Exception) {}
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (e: Exception) {
+                    Log.w("MikrotikRepo", "REST system identity fetch failed: ${e.message}")
+                }
 
                 // Fetch RouterBOARD info
                 try {
@@ -2656,7 +2742,11 @@ class MikrotikRepository(
                             _systemLogs.value = logList.takeLast(40).reversed()
                         }
                     }
-                } catch (_: Exception) {}
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (e: Exception) {
+                    Log.w("MikrotikRepo", "REST system log fetch failed: ${e.message}")
+                }
 
                 // Fetch Router Users (/rest/user)
                 try {
@@ -2805,6 +2895,10 @@ class MikrotikRepository(
                         }
                     }
                 } catch (_: Exception) {}
+                cachedMacToHostName = macToHostName.toMap()
+                cachedIpToHostName = ipToHostName.toMap()
+                cachedMacToInterface = macToInterface.toMap()
+                cachedMacToServer = macToServer.toMap()
 
                 var anyCoreSuccess = false
                 var lastCoreError: Exception? = null
@@ -3123,9 +3217,17 @@ class MikrotikRepository(
                                     }
                                 }
                             }
-                        } catch (_: Exception) {}
+                        } catch (e: CancellationException) {
+                            throw e
+                        } catch (e: Exception) {
+                            Log.w("MikrotikRepo", "REST UM profile endpoint failed ($url): ${e.message}")
+                        }
                     }
-                } catch (_: Exception) {}
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (e: Exception) {
+                    Log.w("MikrotikRepo", "REST UM profile fetch failed: ${e.message}")
+                }
 
                 if (hsProfSucceeded || umProfSucceeded) {
                     if (!hsProfSucceeded) {
@@ -4576,6 +4678,198 @@ class MikrotikRepository(
         }
     }
 
+    private suspend fun fetchFastTelemetryFromSocket() {
+        withContext(Dispatchers.IO) {
+            if (activeConfig == null) return@withContext
+
+            val resResult = routerOsApiClient.getSystemResource()
+            if (resResult.isSuccess) {
+                val res = resResult.getOrThrow()
+                val current = _resourceState.value
+                val formattedBoard = current.boardName.ifBlank { res.boardName }
+                _resourceState.value = res.copy(
+                    boardName = formattedBoard,
+                    voltage = current.voltage,
+                    temperature = current.temperature,
+                    rxSpeedKbps = current.rxSpeedKbps,
+                    txSpeedKbps = current.txSpeedKbps
+                )
+            }
+
+            val interfaceStatsRes = routerOsApiClient.getInterfaceStats()
+            if (interfaceStatsRes.isSuccess) {
+                val ifList = interfaceStatsRes.getOrThrow()
+                _interfaceStats.value = ifList
+                if (ifList.isNotEmpty()) {
+                    calculateAndUpdateLiveTrafficSpeeds(ifList)
+                }
+            }
+
+            val activeResult = routerOsApiClient.getActiveHotspotUsers()
+            if (activeResult.isSuccess) {
+                val macHost = cachedMacToHostName
+                val ipHost = cachedIpToHostName
+                val macIf = cachedMacToInterface
+                val macSrv = cachedMacToServer
+                val enrichedActive = activeResult.getOrThrow().map { act ->
+                    val normMac = act.macAddress.uppercase().trim()
+                    val resolvedHost = act.hostName.ifBlank {
+                        macHost[normMac] ?: ipHost[act.address] ?: act.comment
+                    }
+                    val resolvedNode = macIf[normMac] ?: act.nodeName.ifBlank { "السيرفر الرئيسي" }
+                    val resolvedServer = macSrv[normMac] ?: act.serverName.ifBlank { "hotspot1" }
+                    val device = com.example.data.util.DeviceDetector.detectDevice(normMac, resolvedHost, act.user)
+                    val detectedModel = "${device.brand} ${device.modelName}".trim()
+                    act.copy(
+                        macAddress = normMac.ifBlank { act.macAddress },
+                        hostName = resolvedHost,
+                        serverName = resolvedServer,
+                        nodeName = resolvedNode,
+                        deviceModel = act.deviceModel.ifBlank { detectedModel }
+                    )
+                }
+                _activeUsers.value = enrichedActive
+            }
+
+            if (resResult.isFailure && activeResult.isFailure && interfaceStatsRes.isFailure) {
+                throw (resResult.exceptionOrNull()
+                    ?: activeResult.exceptionOrNull()
+                    ?: interfaceStatsRes.exceptionOrNull()
+                    ?: Exception("تعذر جلب البيانات الفورية من الراوتر عبر API"))
+            }
+
+            notifyDataRefreshed()
+        }
+    }
+
+    private suspend fun fetchFastTelemetryRest(baseUrl: String, credential: String) {
+        withContext(Dispatchers.IO) {
+            val client = clientForUrl(baseUrl, isProbe = false)
+            var anySuccess = false
+            var lastError: Exception? = null
+
+            coroutineScope {
+                val resJob = async {
+                    try {
+                        val resReq = Request.Builder().url("$baseUrl/rest/system/resource").header("Authorization", credential).build()
+                        client.newCall(resReq).execute().use { resResp ->
+                            if (resResp.isSuccessful) {
+                                val prevBoard = _resourceState.value.boardName
+                                parseResource(resResp.body?.string() ?: "")
+                                if (prevBoard.isNotBlank() && prevBoard.contains("(")) {
+                                    _resourceState.value = _resourceState.value.copy(boardName = prevBoard)
+                                }
+                                anySuccess = true
+                            }
+                        }
+                    } catch (e: Exception) {
+                        lastError = e
+                    }
+                }
+
+                val ifJob = async {
+                    try {
+                        val ifReq = Request.Builder()
+                            .url("$baseUrl/rest/interface?.proplist=.id,name,type,mac-address,rx-byte,tx-byte,rx-packet,tx-packet,running,disabled,comment")
+                            .header("Authorization", credential)
+                            .build()
+                        client.newCall(ifReq).execute().use { ifResp ->
+                            if (ifResp.isSuccessful) {
+                                anySuccess = true
+                                val ifArr = JSONArray(ifResp.body?.string() ?: "[]")
+                                val ifList = mutableListOf<com.example.data.model.InterfaceStats>()
+                                for (i in 0 until ifArr.length()) {
+                                    val o = ifArr.getJSONObject(i)
+                                    ifList.add(
+                                        com.example.data.model.InterfaceStats(
+                                            id = o.optString(".id", "if$i"),
+                                            name = o.optString("name", "ether${i + 1}"),
+                                            type = o.optString("type", "ether"),
+                                            macAddress = o.optString("mac-address", ""),
+                                            rxBytes = o.optLong("rx-byte", 0L),
+                                            txBytes = o.optLong("tx-byte", 0L),
+                                            rxPackets = o.optLong("rx-packet", 0L),
+                                            txPackets = o.optLong("tx-packet", 0L),
+                                            isRunning = o.optBoolean("running", true),
+                                            disabled = o.optBoolean("disabled", false),
+                                            comment = o.optString("comment", "")
+                                        )
+                                    )
+                                }
+                                _interfaceStats.value = ifList
+                                if (ifList.isNotEmpty()) {
+                                    calculateAndUpdateLiveTrafficSpeeds(ifList)
+                                }
+                            }
+                        }
+                    } catch (e: Exception) {
+                        lastError = e
+                    }
+                }
+
+                val activeJob = async {
+                    try {
+                        val activeRequest = Request.Builder()
+                            .url("$baseUrl/rest/ip/hotspot/active?.proplist=.id,user,address,mac-address,uptime,bytes-in,bytes-out,login-by,session-time-left,comment,server")
+                            .header("Authorization", credential)
+                            .build()
+                        client.newCall(activeRequest).execute().use { resp ->
+                            if (resp.isSuccessful) {
+                                anySuccess = true
+                                val activeArray = JSONArray(resp.body?.string() ?: "[]")
+                                val macHost = cachedMacToHostName
+                                val ipHost = cachedIpToHostName
+                                val macIf = cachedMacToInterface
+                                val macSrv = cachedMacToServer
+                                val activeListResult = mutableListOf<HotspotActiveUser>()
+                                for (i in 0 until activeArray.length()) {
+                                    val obj = activeArray.getJSONObject(i)
+                                    val mac = obj.optString("mac-address", "").uppercase()
+                                    val ip = obj.optString("address", "")
+                                    val rawComment = obj.optString("comment", "")
+                                    val hostName = macHost[mac] ?: ipHost[ip] ?: rawComment
+                                    val ifName = macIf[mac] ?: "السيرفر الرئيسي"
+                                    val device = com.example.data.util.DeviceDetector.detectDevice(mac, hostName, obj.optString("user", ""))
+                                    activeListResult.add(
+                                        HotspotActiveUser(
+                                            id = obj.optString(".id", "u$i"),
+                                            user = obj.optString("user", "user$i"),
+                                            address = ip,
+                                            macAddress = mac,
+                                            uptime = obj.optString("uptime", "0s"),
+                                            bytesIn = obj.optLong("bytes-in", 0),
+                                            bytesOut = obj.optLong("bytes-out", 0),
+                                            loginBy = obj.optString("login-by", "http"),
+                                            sessionTimeLeft = obj.optString("session-time-left", ""),
+                                            comment = rawComment,
+                                            hostName = hostName,
+                                            nodeName = ifName,
+                                            serverName = obj.optString("server", macSrv[mac] ?: "hotspot1"),
+                                            deviceModel = "${device.brand} ${device.modelName}".trim()
+                                        )
+                                    )
+                                }
+                                _activeUsers.value = activeListResult
+                            }
+                        }
+                    } catch (e: Exception) {
+                        lastError = e
+                    }
+                }
+
+                resJob.await()
+                ifJob.await()
+                activeJob.await()
+            }
+
+            if (!anySuccess) {
+                throw (lastError ?: Exception("تعذر جلب البيانات الفورية من الراوتر عبر REST"))
+            }
+
+            notifyDataRefreshed()
+        }
+    }
+
     suspend fun refreshData(
         forceLiveRefresh: Boolean = false,
         forceHistorySync: Boolean = false
@@ -4601,10 +4895,19 @@ class MikrotikRepository(
             if (forceHistorySync) {
                 lastUmHistoryFetchMs = 0L
             }
+            val nowMs = System.currentTimeMillis()
+            val isFullSyncDue = forceLiveRefresh ||
+                forceHistorySync ||
+                lastFullSyncTimeMs == 0L ||
+                (nowMs - lastFullSyncTimeMs) >= 60_000L
 
             try {
                 if (isApiSocketMode) {
-                    fetchLiveRouterDataFromSocket()
+                    if (isFullSyncDue) {
+                        fetchLiveRouterDataFromSocket()
+                    } else {
+                        fetchFastTelemetryFromSocket()
+                    }
                     _lastSyncError.value = null
                     Result.success(Unit)
                 } else {
@@ -4612,21 +4915,28 @@ class MikrotikRepository(
                         val protocol = if (currentConfig.useHttps) "https" else "http"
                         val baseUrl = "$protocol://${currentConfig.ipAddress}:${currentConfig.port}"
                         val credential = Credentials.basic(currentConfig.username, currentConfig.password)
-                        try {
-                            val resReq = Request.Builder().url("$baseUrl/rest/system/resource").header("Authorization", credential).build()
-                            routerCall(resReq).execute().use { resResp ->
-                                if (resResp.isSuccessful) {
-                                    parseResource(resResp.body?.string() ?: "")
+                        if (isFullSyncDue) {
+                            try {
+                                val resReq = Request.Builder().url("$baseUrl/rest/system/resource").header("Authorization", credential).build()
+                                routerCall(resReq).execute().use { resResp ->
+                                    if (resResp.isSuccessful) {
+                                        parseResource(resResp.body?.string() ?: "")
+                                    }
                                 }
+                            } catch (e: Exception) {
+                                Log.w("MikrotikRepository", "REST resource pre-fetch failed: ${e.message}")
                             }
-                        } catch (_: Exception) {}
-                        fetchLiveRouterData(baseUrl, credential)
+                            fetchLiveRouterData(baseUrl, credential)
+                        } else {
+                            fetchFastTelemetryRest(baseUrl, credential)
+                        }
                         _lastSyncError.value = null
                         Result.success(Unit)
                     }
                 }
             } catch (e: Exception) {
                 val errMsg = "تعذر تحديث البيانات من الراوتر: ${e.localizedMessage ?: e.message}"
+                Log.w("MikrotikRepository", errMsg)
                 _lastSyncError.value = errMsg
                 Result.failure(e)
             }
@@ -4754,7 +5064,13 @@ class MikrotikRepository(
                     _cards.value = _cards.value.filter { it.id != cardId && (targetName.isBlank() || it.name != targetName) }
                     if (targetName.isNotBlank()) {
                         cardTimestampCache.remove(targetName)
-                        try { appDao?.deleteLocalCardByName(targetName) } catch (_: Exception) {}
+                        try {
+                            appDao?.deleteLocalCardByNameAndRouter(targetName, currentRouterIp())
+                        } catch (e: CancellationException) {
+                            throw e
+                        } catch (e: Exception) {
+                            Log.w("MikrotikRepo", "deleteLocalCard failed for $targetName: ${e.message}")
+                        }
                     }
                     notifyDataRefreshed()
                     return@withContext socketRes
@@ -4810,7 +5126,13 @@ class MikrotikRepository(
                         _cards.value = _cards.value.filter { it.id != cardId && (targetName.isBlank() || it.name != targetName) }
                         if (targetName.isNotBlank()) {
                             cardTimestampCache.remove(targetName)
-                            try { appDao?.deleteLocalCardByName(targetName) } catch (_: Exception) {}
+                            try {
+                                appDao?.deleteLocalCardByNameAndRouter(targetName, currentRouterIp())
+                            } catch (e: CancellationException) {
+                                throw e
+                            } catch (e: Exception) {
+                                Log.w("MikrotikRepo", "deleteLocalCard failed for $targetName: ${e.message}")
+                            }
                         }
                         notifyDataRefreshed()
                         return@withContext Result.success(true)
@@ -4827,7 +5149,13 @@ class MikrotikRepository(
                         if (um7Deleted) {
                             _cards.value = _cards.value.filter { it.id != cardId && it.name != targetName }
                             cardTimestampCache.remove(targetName)
-                            try { appDao?.deleteLocalCardByName(targetName) } catch (_: Exception) {}
+                            try {
+                                appDao?.deleteLocalCardByNameAndRouter(targetName, currentRouterIp())
+                            } catch (e: CancellationException) {
+                                throw e
+                            } catch (e: Exception) {
+                                Log.w("MikrotikRepo", "deleteLocalCard failed for $targetName: ${e.message}")
+                            }
                             notifyDataRefreshed()
                             return@withContext Result.success(true)
                         }
@@ -4844,7 +5172,13 @@ class MikrotikRepository(
                         if (um6Deleted) {
                             _cards.value = _cards.value.filter { it.id != cardId && it.name != targetName }
                             cardTimestampCache.remove(targetName)
-                            try { appDao?.deleteLocalCardByName(targetName) } catch (_: Exception) {}
+                            try {
+                                appDao?.deleteLocalCardByNameAndRouter(targetName, currentRouterIp())
+                            } catch (e: CancellationException) {
+                                throw e
+                            } catch (e: Exception) {
+                                Log.w("MikrotikRepo", "deleteLocalCard failed for $targetName: ${e.message}")
+                            }
                             notifyDataRefreshed()
                             return@withContext Result.success(true)
                         }
@@ -4855,20 +5189,34 @@ class MikrotikRepository(
                         _cards.value = _cards.value.filter { it.id != cardId && (targetName.isBlank() || it.name != targetName) }
                         if (targetName.isNotBlank()) {
                             cardTimestampCache.remove(targetName)
-                            try { appDao?.deleteLocalCardByName(targetName) } catch (_: Exception) {}
+                            try {
+                                appDao?.deleteLocalCardByNameAndRouter(targetName, currentRouterIp())
+                            } catch (e: CancellationException) {
+                                throw e
+                            } catch (e: Exception) {
+                                Log.w("MikrotikRepo", "deleteLocalCard failed for $targetName: ${e.message}")
+                            }
                         }
                         notifyDataRefreshed()
                         return@withContext Result.success(true)
                     }
 
                     return@withContext Result.failure(Exception("تعذر حذف الكرت من الراوتر عبر واجهة REST (رمز الخطأ: $hsCode). تأكد من وجود الكرت وصلاحيات المستخدم."))
+                } catch (e: CancellationException) {
+                    throw e
                 } catch (e: Exception) {
                     return@withContext Result.failure(e)
                 }
             }
             if (targetName.isNotBlank()) {
                 cardTimestampCache.remove(targetName)
-                try { appDao?.deleteLocalCardByName(targetName) } catch (_: Exception) {}
+                try {
+                    appDao?.deleteLocalCardByNameAndRouter(targetName, currentRouterIp())
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (e: Exception) {
+                    Log.w("MikrotikRepo", "deleteLocalCard failed in demo for $targetName: ${e.message}")
+                }
             }
             _cards.value = _cards.value.filter { it.id != cardId && (targetName.isBlank() || it.name != targetName) }
             notifyDataRefreshed()
@@ -5349,7 +5697,10 @@ class MikrotikRepository(
                             routerCall(r6).execute().use { it.isSuccessful }
                         }
                     }
-                } catch (_: Exception) {
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (e: Exception) {
+                    Log.w("MikrotikRepo", "verifyUserConnectionAndProfile UM check failed: ${e.message}")
                     false
                 }
                 if (!umProfileExists) {
@@ -5923,7 +6274,7 @@ class MikrotikRepository(
                 }
             }
 
-            // Incremental in-place sync: Add newly created card immediately to in-memory state & Room
+            // Incremental in-place sync: Add newly created card immediately to in-memory state & Room without pruning existing cards
             val now = System.currentTimeMillis()
             cardTimestampCache[sanitizedCard.name] = now
             val currentList = _cards.value.toMutableList()
@@ -5931,7 +6282,11 @@ class MikrotikRepository(
             currentList.add(0, sanitizedCard)
             val sorted = sortCardsByNewestFirst(currentList)
             _cards.value = sorted
-            syncCardsToRoom(listOf(sanitizedCard))
+            upsertLocalCardPreservingTimestamp(
+                card = sanitizedCard,
+                source = if (sanitizedCard.isUserManagerCard) "usermanager" else "hotspot",
+                routerIp = currentRouterIp()
+            )
             notifyDataRefreshed()
 
             // Non-blocking background sync of full list
@@ -5939,7 +6294,11 @@ class MikrotikRepository(
                 kotlinx.coroutines.CoroutineScope(Dispatchers.IO).launch {
                     try {
                         refreshCardsFromRouter()
-                    } catch (_: Exception) {}
+                    } catch (e: CancellationException) {
+                        throw e
+                    } catch (e: Exception) {
+                        Log.w("MikrotikRepo", "Background refreshCardsFromRouter after add failed: ${e.message}")
+                    }
                 }
             }
 
@@ -6531,8 +6890,13 @@ class MikrotikRepository(
                 } else {
                     appDao?.deleteNetworkNodeEntity(routerIp, nodeId)
                 }
-            } catch (_: Exception) {
-                try { appDao?.deleteNetworkNodeEntity(routerIp, nodeId) } catch (_: Exception) {}
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                Log.w("MikrotikRepo", "deleteNetworkNodesFlexible failed ($nodeId): ${e.message}")
+                try { appDao?.deleteNetworkNodeEntity(routerIp, nodeId) } catch (e2: Exception) {
+                    Log.w("MikrotikRepo", "Fallback deleteNetworkNodeEntity failed ($nodeId): ${e2.message}")
+                }
             }
             notifyDataRefreshed()
             Result.success(true)
@@ -6755,6 +7119,7 @@ class MikrotikRepository(
                 val rName = cfg?.name?.ifBlank { "راوتر MikroTik" } ?: "راوتر MikroTik"
                 val rIp = cfg?.ipAddress?.trim().orEmpty()
                 if (rIp.isNotBlank()) {
+                    val isPlatform = cfg?.preferWebPortal == true && cfg.directApiOnly == false
                     com.example.data.local.RouterCacheManager.saveSnapshot(
                         context = context,
                         ipAddress = rIp,
@@ -6767,7 +7132,8 @@ class MikrotikRepository(
                         servers = _hotspotServers.value,
                         nodes = mergedNodes,
                         logs = _systemLogs.value,
-                        ipBindings = _ipBindings.value
+                        ipBindings = _ipBindings.value,
+                        isPlatformMode = isPlatform
                     )
                 }
             }
@@ -6858,7 +7224,10 @@ class MikrotikRepository(
                             }
                         } else emptyList()
                     }
-                } catch (_: Exception) {
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (e: Exception) {
+                    Log.w("MikrotikRepo", "inspectSubscriberApps DNS cache failed: ${e.message}")
                     emptyList()
                 }
             }

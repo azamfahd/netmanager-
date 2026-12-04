@@ -26,7 +26,8 @@ data class QueueProcessingResult(
 
 class RouterTaskQueueManager(
     private val appDao: AppDao,
-    private val appContext: Context? = null
+    private val appContext: Context? = null,
+    private val onTaskPersisted: ((RouterTaskEntity) -> Unit)? = null
 ) {
     private val TAG = "RouterTaskQueue"
     private val queueMutex = Mutex()
@@ -46,10 +47,13 @@ class RouterTaskQueueManager(
             if (card.name.isNotBlank()) {
                 try {
                     appDao.deletePendingTasksByCardAndType(card.name, RouterTaskEntity.TYPE_CREATE_CARD)
-                } catch (_: Exception) {}
+                } catch (e: CancellationException) { throw e } catch (e: Exception) {
+                    Log.w(TAG, "Coalesce CREATE_CARD failed: ${e.message}")
+                }
             }
             val task = RouterTaskEntity.createAddCardTask(card, routerIp, targetMode)
             val insertedId = appDao.insertTask(task)
+            onTaskPersisted?.invoke(task.copy(id = insertedId))
             Log.d(TAG, "Enqueued CREATE_CARD task #$insertedId for card ${card.name} ($targetMode)")
             insertedId
         }
@@ -67,11 +71,14 @@ class RouterTaskQueueManager(
             if (card.name.isNotBlank()) {
                 try {
                     appDao.deletePendingTasksByCardAndType(card.name, RouterTaskEntity.TYPE_EDIT_CARD)
-                } catch (_: Exception) {}
+                } catch (e: CancellationException) { throw e } catch (e: Exception) {
+                    Log.w(TAG, "Coalesce EDIT_CARD failed: ${e.message}")
+                }
             }
 
             val task = RouterTaskEntity.createEditTask(card, routerIp, targetMode)
             val insertedId = appDao.insertTask(task)
+            onTaskPersisted?.invoke(task.copy(id = insertedId))
             Log.d(TAG, "Enqueued EDIT_CARD task #$insertedId for card ${card.name} ($targetMode)")
             insertedId
         }
@@ -91,10 +98,13 @@ class RouterTaskQueueManager(
             if (cardName.isNotBlank()) {
                 try {
                     appDao.deleteTasksByCardName(cardName)
-                } catch (_: Exception) {}
+                } catch (e: CancellationException) { throw e } catch (e: Exception) {
+                    Log.w(TAG, "Coalesce DELETE_CARD failed: ${e.message}")
+                }
             }
             val task = RouterTaskEntity.createDeleteTask(cardId, cardName, routerIp, targetMode)
             val insertedId = appDao.insertTask(task)
+            onTaskPersisted?.invoke(task.copy(id = insertedId))
             Log.d(TAG, "Enqueued DELETE_CARD task #$insertedId for card $cardName ($targetMode)")
             insertedId
         }
@@ -114,10 +124,13 @@ class RouterTaskQueueManager(
             if (cardName.isNotBlank()) {
                 try {
                     appDao.deletePendingTasksByCardAndType(cardName, RouterTaskEntity.TYPE_TOGGLE_CARD)
-                } catch (_: Exception) {}
+                } catch (e: CancellationException) { throw e } catch (e: Exception) {
+                    Log.w(TAG, "Coalesce TOGGLE_CARD failed: ${e.message}")
+                }
             }
             val task = RouterTaskEntity.createToggleTask(cardId, cardName, targetDisabled, routerIp, targetMode)
             val insertedId = appDao.insertTask(task)
+            onTaskPersisted?.invoke(task.copy(id = insertedId))
             Log.d(TAG, "Enqueued TOGGLE_CARD task #$insertedId for card $cardName ($targetMode)")
             insertedId
         }
@@ -135,10 +148,13 @@ class RouterTaskQueueManager(
             if (card.name.isNotBlank()) {
                 try {
                     appDao.deletePendingTasksByCardAndType(card.name, RouterTaskEntity.TYPE_REACTIVATE_CARD)
-                } catch (_: Exception) {}
+                } catch (e: CancellationException) { throw e } catch (e: Exception) {
+                    Log.w(TAG, "Coalesce REACTIVATE_CARD failed: ${e.message}")
+                }
             }
             val task = RouterTaskEntity.createReactivateTask(card, routerIp, targetMode)
             val insertedId = appDao.insertTask(task)
+            onTaskPersisted?.invoke(task.copy(id = insertedId))
             Log.d(TAG, "Enqueued REACTIVATE_CARD task #$insertedId for card ${card.name} ($targetMode)")
             insertedId
         }
@@ -156,10 +172,13 @@ class RouterTaskQueueManager(
             if (card.name.isNotBlank()) {
                 try {
                     appDao.deletePendingTasksByCardAndType(card.name, RouterTaskEntity.TYPE_VERIFY_ACTIVATE_CARD)
-                } catch (_: Exception) {}
+                } catch (e: CancellationException) { throw e } catch (e: Exception) {
+                    Log.w(TAG, "Coalesce VERIFY_ACTIVATE_CARD failed: ${e.message}")
+                }
             }
             val task = RouterTaskEntity.createVerifyActivateTask(card, routerIp, targetMode)
             val insertedId = appDao.insertTask(task)
+            onTaskPersisted?.invoke(task.copy(id = insertedId))
             Log.d(TAG, "Enqueued VERIFY_ACTIVATE_CARD task #$insertedId for card ${card.name} ($targetMode)")
             insertedId
         }
@@ -174,7 +193,9 @@ class RouterTaskQueueManager(
             if (profile.name.isNotBlank()) {
                 try {
                     appDao.deletePendingTasksByCardAndType(profile.name, RouterTaskEntity.TYPE_ADD_PROFILE)
-                } catch (_: Exception) {}
+                } catch (e: CancellationException) { throw e } catch (e: Exception) {
+                    Log.w(TAG, "Coalesce ADD_PROFILE failed: ${e.message}")
+                }
             }
             val task = RouterTaskEntity.createAddProfileTask(
                 name = profile.name,
@@ -188,6 +209,7 @@ class RouterTaskQueueManager(
                 targetMode = targetMode
             )
             val insertedId = appDao.insertTask(task)
+            onTaskPersisted?.invoke(task.copy(id = insertedId))
             Log.d(TAG, "Enqueued ADD_PROFILE task #$insertedId for ${profile.name} ($targetMode)")
             insertedId
         }
@@ -202,7 +224,9 @@ class RouterTaskQueueManager(
             if (profile.name.isNotBlank()) {
                 try {
                     appDao.deletePendingTasksByCardAndType(profile.name, RouterTaskEntity.TYPE_UPDATE_PROFILE)
-                } catch (_: Exception) {}
+                } catch (e: CancellationException) { throw e } catch (e: Exception) {
+                    Log.w(TAG, "Coalesce UPDATE_PROFILE failed: ${e.message}")
+                }
             }
             val task = RouterTaskEntity.createUpdateProfileTask(
                 profileId = profile.id,
@@ -216,6 +240,7 @@ class RouterTaskQueueManager(
                 targetMode = targetMode
             )
             val insertedId = appDao.insertTask(task)
+            onTaskPersisted?.invoke(task.copy(id = insertedId))
             Log.d(TAG, "Enqueued UPDATE_PROFILE task #$insertedId for ${profile.name} ($targetMode)")
             insertedId
         }
@@ -230,7 +255,9 @@ class RouterTaskQueueManager(
             if (profile.name.isNotBlank()) {
                 try {
                     appDao.deletePendingTasksByCardAndType(profile.name, RouterTaskEntity.TYPE_DELETE_PROFILE)
-                } catch (_: Exception) {}
+                } catch (e: CancellationException) { throw e } catch (e: Exception) {
+                    Log.w(TAG, "Coalesce DELETE_PROFILE failed: ${e.message}")
+                }
             }
             val task = RouterTaskEntity.createDeleteProfileTask(
                 profileId = profile.id,
@@ -240,6 +267,7 @@ class RouterTaskQueueManager(
                 targetMode = targetMode
             )
             val insertedId = appDao.insertTask(task)
+            onTaskPersisted?.invoke(task.copy(id = insertedId))
             Log.d(TAG, "Enqueued DELETE_PROFILE task #$insertedId for ${profile.name} ($targetMode)")
             insertedId
         }
@@ -254,7 +282,9 @@ class RouterTaskQueueManager(
             if (user.user.isNotBlank()) {
                 try {
                     appDao.deletePendingTasksByCardAndType(user.user, RouterTaskEntity.TYPE_KICK_USER)
-                } catch (_: Exception) {}
+                } catch (e: CancellationException) { throw e } catch (e: Exception) {
+                    Log.w(TAG, "Coalesce KICK_USER failed: ${e.message}")
+                }
             }
             val task = RouterTaskEntity.createKickUserTask(
                 userId = user.id,
@@ -265,6 +295,7 @@ class RouterTaskQueueManager(
                 targetMode = targetMode
             )
             val insertedId = appDao.insertTask(task)
+            onTaskPersisted?.invoke(task.copy(id = insertedId))
             Log.d(TAG, "Enqueued KICK_USER task #$insertedId for ${user.user} ($targetMode)")
             insertedId
         }
@@ -319,25 +350,25 @@ class RouterTaskQueueManager(
 
                         if (nextRetry >= task.maxRetries) {
                             Log.w(TAG, "Task #${task.id} exceeded max retries ($nextRetry/${task.maxRetries}). Marking as FAILED.")
-                            appDao.updateTask(
-                                task.copy(
-                                    status = RouterTaskEntity.STATUS_FAILED,
-                                    retryCount = nextRetry,
-                                    lastError = errorMsg
-                                )
+                            val failedTask = task.copy(
+                                status = RouterTaskEntity.STATUS_FAILED,
+                                retryCount = nextRetry,
+                                lastError = errorMsg
                             )
+                            appDao.updateTask(failedTask)
+                            onTaskPersisted?.invoke(failedTask)
                         } else {
                             val nextAttemptTime = RouterTaskEntity.calculateNextAttempt(nextRetry)
                             val delaySeconds = (nextAttemptTime - System.currentTimeMillis()) / 1000
                             Log.d(TAG, "Task #${task.id} failed: $errorMsg. Scheduled retry #$nextRetry after ${delaySeconds}s (Exponential Backoff).")
-                            appDao.updateTask(
-                                task.copy(
-                                    status = RouterTaskEntity.STATUS_PENDING,
-                                    retryCount = nextRetry,
-                                    nextAttemptTimestamp = nextAttemptTime,
-                                    lastError = errorMsg
-                                )
+                            val retriedTask = task.copy(
+                                status = RouterTaskEntity.STATUS_PENDING,
+                                retryCount = nextRetry,
+                                nextAttemptTimestamp = nextAttemptTime,
+                                lastError = errorMsg
                             )
+                            appDao.updateTask(retriedTask)
+                            onTaskPersisted?.invoke(retriedTask)
                         }
                     }
                 }
@@ -385,7 +416,8 @@ class RouterTaskQueueManager(
         return try {
             if (task.targetMode == RouterTaskEntity.MODE_PLATFORM) {
                 val savedRouter = if (task.routerIp.isNotBlank()) {
-                    appDao.getSavedRouterByIp(task.routerIp)
+                    appDao.getSavedRouterByIpAndMode(task.routerIp, true)
+                        ?: appDao.getSavedRouterByIp(task.routerIp)
                 } else null
                 val lookupHost = savedRouter?.platformBaseUrl?.ifBlank { savedRouter.ipAddress } ?: task.routerIp
                 val savedBridge = appContext?.let { ctx ->
@@ -516,7 +548,11 @@ class RouterTaskQueueManager(
                         )
                     )
                 }
-            } catch (_: Exception) {}
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                Log.w(TAG, "forceRetryAllPending reset failed: ${e.message}")
+            }
             processPendingTasks(repository)
         }
     }

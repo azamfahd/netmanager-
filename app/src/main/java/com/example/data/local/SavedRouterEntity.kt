@@ -30,5 +30,6 @@ data class BatchHistoryEntity(
     val cardCount: Int,
     val price: String,
     val createdAt: Long = System.currentTimeMillis(),
-    val cardsJson: String = "" // Serialized cards summary
+    val cardsJson: String = "", // Serialized cards summary
+    val routerIp: String = ""
 )
